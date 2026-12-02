@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TRAINING</string>
+    <string name="brand_wordmark">TRAINING</string>
+
+    <!-- Greetings -->
+    <string name="greeting_morning">GOOD MORNING</string>
+    <string name="greeting_afternoon">GOOD AFTERNOON</string>
+    <string name="greeting_evening">GOOD EVENING</string>
+
+    <!-- Header & Accessibility -->
+    <string name="cd_profile_avatar">Open personal profile</string>
+    <string name="cd_notifications_indicator">Training notifications</string>
+    <string name="cd_notifications_unread">Unread training notifications</string>
+    <string name="cd_hero_workout_image">Today\'s training session visual</string>
+    <string name="cd_hero_recovery_image">Rest and recovery studio visual</string>
+    <string name="cd_hero_completed_image">Completed workout triumph visual</string>
+    <string name="cd_hero_empty_image">Minimalist training equipment visual</string>
+    <string name="cd_previous_week">Previous week</string>
+    <string name="cd_next_week">Next week</string>
+    <string name="cd_jump_today">Return to today</string>
+    <string name="cd_navigate_back">Navigate back</string>
+
+    <!-- Hero Section -->
+    <string name="section_today_eyebrow">TODAY\'S SESSION</string>
+    <string name="hero_badge_scheduled">SCHEDULED</string>
+    <string name="hero_badge_rest">RECOVERY</string>
+    <string name="hero_badge_completed">COMPLETED</string>
+    <string name="hero_badge_no_plan">CLEAN SLATE</string>
+    <string name="hero_badge_missed">MISSED SESSION</string>
+    <string name="hero_badge_in_progress">IN PROGRESS</string>
+
+    <string name="hero_rest_title">REST DAY</string>
+    <string name="hero_rest_subtitle">Adaptation happens between sessions. Prioritize sleep, hydration, and mobility.</string>
+    <string name="hero_no_plan_title">BUILD YOUR TRAINING BLOCK</string>
+    <string name="hero_no_plan_subtitle">Structure your weekly split, track real load progression, and turn every session into an immutable record.</string>
+    <string name="hero_completed_title">SESSION COMPLETE</string>
+    <string name="hero_missed_eyebrow">UNLOGGED SESSION</string>
+
+    <string name="cta_start_workout">START WORKOUT</string>
+    <string name="cta_starting_workout">PREPARING…</string>
+    <string name="cta_resume_workout">RESUME WORKOUT</string>
+    <string name="cta_view_summary">VIEW SUMMARY</string>
+    <string name="cta_create_first_plan">CREATE YOUR FIRST PLAN</string>
+    <string name="cta_start_missed_session">START NOW</string>
+    <string name="cta_view_next_session">NEXT UP</string>
+
+    <!-- Active Session Conflict Dialog -->
+    <string name="dialog_active_session_title">SESSION ALREADY ACTIVE</string>
+    <string name="dialog_active_session_body">You have an active workout in progress (%1$s). Resume it to preserve your logged sets without creating a duplicate session.</string>
+    <string name="dialog_resume_action">RESUME ACTIVE SESSION</string>
+    <string name="dialog_dismiss_action">CANCEL</string>
+
+    <!-- Weekly Timeline -->
+    <string name="section_week_eyebrow">WEEKLY SCHEDULE</string>
+    <string name="action_today">TODAY</string>
+    <string name="timeline_state_completed">DONE</string>
+    <string name="timeline_state_in_progress">LIVE</string>
+    <string name="timeline_state_rest">REST</string>
+    <string name="timeline_state_missed">MISSED</string>
+    <string name="timeline_state_upcoming">PLANNED</string>
+    <string name="timeline_state_today">TODAY</string>
+    <string name="timeline_state_unscheduled">OPEN</string>
+    <string name="timeline_future_notice">Scheduled ahead — no performance logged yet</string>
+
+    <!-- Performance Snapshot -->
+    <string name="section_performance_eyebrow">PERFORMANCE SNAPSHOT</string>
+    <string name="metric_sessions_label">SESSIONS</string>
+    <string name="metric_sessions_sub">THIS WEEK</string>
+    <string name="metric_volume_label">EXTERNAL LOAD</string>
+    <string name="metric_consistency_label">CONSISTENCY</string>
+    <string name="metric_consistency_na">NO ELAPSED SESSIONS</string>
+    <string name="metric_volume_excluded_note">%1$d bodyweight / unweighted sets tracked separately</string>
+    <string name="action_open_analytics">ANALYTICS</string>
+
+    <!-- Recent Activity -->
+    <string name="section_recent_eyebrow">RECENT ACTIVITY</string>
+    <string name="action_view_all_history">ALL HISTORY</string>
+    <string name="filter_all">ALL</string>
+    <string name="filter_completed">COMPLETED</string>
+    <string name="filter_incomplete">INCOMPLETE</string>
+    <string name="recent_empty_title">NO SESSIONS LOGGED YET</string>
+    <string name="recent_empty_subtitle">Completed sessions appear here as permanent snapshots of your exact work.</string>
+    <string name="badge_pr">PR</string>
+    <string name="badge_cancelled">CANCELLED</string>
+    <string name="badge_in_progress">LIVE</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_home">HOME</string>
+    <string name="nav_explore">EXPLORE</string>
+    <string name="nav_plans">PLANS</string>
+    <string name="nav_progress">PROGRESS</string>
+    <string name="nav_profile">PROFILE</string>
+
+    <!-- Active Workout Screen -->
+    <string name="active_workout_title">ACTIVE SESSION</string>
+    <string name="active_workout_complete">FINISH SESSION</string>
+    <string name="active_workout_cancel">END &amp; DISCARD</string>
+    <string name="active_workout_log_set">LOG SET</string>
+    <string name="active_workout_saved_hint">Session persisted locally — safe to background</string>
+
+    <!-- Error / Loading States -->
+    <string name="state_error_title">UNABLE TO LOAD DASHBOARD</string>
+    <string name="action_retry">RETRY</string>
+    <string name="offline_indicator">OFFLINE READY</string>
+</resources>

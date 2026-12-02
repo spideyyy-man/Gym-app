@@ -1,0 +1,1276 @@
+package com.example.data.repository
+
+import com.example.core.security.PasswordHasher
+import com.example.core.time.ClockProvider
+import com.example.core.time.TrainingDate
+import com.example.data.local.CompletedSetEntity
+import com.example.data.local.CustomExerciseEntity
+import com.example.data.local.CustomMuscleGroupEntity
+import com.example.data.local.ExerciseLoadType
+import com.example.data.local.PlannedExerciseEntity
+import com.example.data.local.SampleDataSeeder
+import com.example.data.local.SessionExerciseSnapshotEntity
+import com.example.data.local.SessionStatus
+import com.example.data.local.StartSessionDbOutcome
+import com.example.data.local.TrainingBackupSerializer
+import com.example.data.local.TrainingDao
+import com.example.data.local.UserAccountEntity
+import com.example.data.local.UserProfileEntity
+import com.example.data.local.WeightUnit
+import com.example.data.local.WorkoutDayEntity
+import com.example.data.local.WorkoutPlanEntity
+import com.example.domain.model.AuthResult
+import com.example.domain.model.BackupRestoreResult
+import com.example.domain.model.CompletedSetRecord
+import com.example.domain.model.CustomMuscleGroup
+import com.example.domain.model.EquipmentCategory
+import com.example.domain.model.ExerciseAnimationPose
+import com.example.domain.model.ExerciseDefinition
+import com.example.domain.model.ExerciseDifficulty
+import com.example.domain.model.ExerciseReferenceCatalog
+import com.example.domain.model.MovementClassification
+import com.example.domain.model.PlannedExercise
+import com.example.domain.model.PresetMuscleGroup
+import com.example.domain.model.PresetMuscleSubgroup
+import com.example.domain.model.SessionExerciseSnapshot
+import com.example.domain.model.StartWorkoutResult
+import com.example.domain.model.UserProfile
+import com.example.domain.model.WorkoutDayPlan
+import com.example.domain.model.WorkoutPlan
+import com.example.domain.model.WorkoutSessionRecord
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class DashboardRawData(
+    val userProfile: UserProfile,
+    val activePlan: WorkoutPlan?,
+    val allSessions: List<WorkoutSessionRecord>,
+    val allPlans: List<WorkoutPlan> = emptyList(),
+    val customMuscleGroups: List<CustomMuscleGroup> = emptyList(),
+    val customExercises: List<ExerciseDefinition> = emptyList(),
+)
+
+/**
+ * Single source of truth for TRAINING local persistence.
+ *
+ * Guarantees:
+ * - Offline-safe reactive Room flows.
+ * - Atomic, mutex-guarded Start Workout preventing duplicate sessions on rapid taps.
+ * - Immutable historical session snapshots independent of future plan edits.
+ * - User custom muscles & exercises stored cleanly apart from the immutable preset catalogue.
+ * - Instantaneous set logging with zero artificial delay.
+ */
+class TrainingRepository(
+    private val dao: TrainingDao,
+    private val clock: ClockProvider,
+    private val seeder: SampleDataSeeder = SampleDataSeeder(dao, clock),
+) {
+    private val startSessionMutex = Mutex()
+
+    suspend fun initializeIfNeeded() {
+        seeder.ensureInitializedOnFirstLaunch()
+    }
+
+    fun observeUserProfile(): Flow<UserProfile?> =
+        dao.observeUserProfile().map { entity -> entity?.toDomain() }
+
+    suspend fun hasAnyRegisteredAccount(): Boolean = dao.countAccountsSync() > 0
+
+    /**
+     * Registers a new local Gmail + Password account with salted PBKDF2-HMAC-SHA256 hashing.
+     * Signs the user in immediately and routes them to the clean guided setup wizard.
+     */
+    suspend fun signUpWithGmail(
+        displayName: String,
+        gmail: String,
+        password: String,
+        recoveryCode: String = "",
+    ): AuthResult {
+        val cleanName = displayName.trim().take(40)
+        if (cleanName.length < 2) {
+            return AuthResult.Error("Enter your name (at least 2 characters).")
+        }
+        PasswordHasher.validateGmail(gmail)?.let { return AuthResult.Error(it) }
+        PasswordHasher.validatePassword(password)?.let { return AuthResult.Error(it) }
+
+        val cleanRecovery = recoveryCode.trim().lowercase()
+        if (cleanRecovery.isNotEmpty() && cleanRecovery.length < 4) {
+            return AuthResult.Error("Recovery phrase must be at least 4 characters (or leave blank).")
+        }
+
+        val normalizedEmail = PasswordHasher.normalizeGmail(gmail)
+        val existingAccount = dao.getAccountByEmailSync(normalizedEmail)
+        if (existingAccount != null) {
+            return AuthResult.Error("An account with this Gmail already exists. Sign in instead.")
+        }
+
+        val hashed = PasswordHasher.hashPassword(password)
+        val recoveryHashed = if (cleanRecovery.isNotEmpty()) {
+            PasswordHasher.hashPassword(cleanRecovery)
+        } else null
+        val formattedName = cleanName.uppercase()
+
+        dao.insertAccount(
+            UserAccountEntity(
+                email = normalizedEmail,
+                displayName = formattedName,
+                passwordHash = hashed.hashBase64,
+                passwordSalt = hashed.saltBase64,
+                createdAtMillis = clock.currentTimeMillis(),
+                recoveryHash = recoveryHashed?.hashBase64 ?: "",
+                recoverySalt = recoveryHashed?.saltBase64 ?: "",
+            ),
+        )
+
+        val currentProfile = dao.getUserProfileSync()
+        dao.upsertUserProfile(
+            UserProfileEntity(
+                id = 1,
+                displayName = formattedName,
+                preferredUnit = currentProfile?.preferredUnit ?: WeightUnit.KG.name,
+                hasUnreadNotifications = false,
+                isSampleDataActive = false,
+                email = normalizedEmail,
+                isLoggedIn = true,
+                onboardingCompleted = false,
+            ),
+        )
+        return AuthResult.Success(needsOnboarding = true)
+    }
+
+    /**
+     * Offline local password reset using the user's salted PBKDF2-hashed recovery phrase.
+     */
+    suspend fun resetPasswordWithRecovery(
+        gmail: String,
+        recoveryCode: String,
+        newPassword: String,
+    ): AuthResult {
+        PasswordHasher.validateGmail(gmail)?.let { return AuthResult.Error(it) }
+        val cleanRecovery = recoveryCode.trim().lowercase()
+        if (cleanRecovery.length < 4) {
+            return AuthResult.Error("Enter your recovery phrase (at least 4 characters).")
+        }
+        PasswordHasher.validatePassword(newPassword)?.let { return AuthResult.Error(it) }
+
+        val normalizedEmail = PasswordHasher.normalizeGmail(gmail)
+        val account = dao.getAccountByEmailSync(normalizedEmail)
+            ?: return AuthResult.Error("Unable to verify Gmail and recovery phrase.")
+
+        if (account.recoveryHash.isBlank() || account.recoverySalt.isBlank()) {
+            return AuthResult.Error("No recovery phrase was set for this local account.")
+        }
+
+        val recoveryValid = PasswordHasher.verifyPassword(
+            password = cleanRecovery,
+            expectedHashBase64 = account.recoveryHash,
+            saltBase64 = account.recoverySalt,
+        )
+        if (!recoveryValid) {
+            return AuthResult.Error("Unable to verify Gmail and recovery phrase.")
+        }
+
+        val newHashed = PasswordHasher.hashPassword(newPassword)
+        dao.updateAccountPassword(
+            email = normalizedEmail,
+            passwordHash = newHashed.hashBase64,
+            passwordSalt = newHashed.saltBase64,
+        )
+        return AuthResult.Success(needsOnboarding = false)
+    }
+
+    suspend fun updateRecoveryPhrase(recoveryCode: String): AuthResult {
+        val cleanRecovery = recoveryCode.trim().lowercase()
+        if (cleanRecovery.length < 4) {
+            return AuthResult.Error("Recovery phrase must be at least 4 characters.")
+        }
+        val profile = dao.getUserProfileSync()
+            ?: return AuthResult.Error("No active account found.")
+        if (profile.email.isBlank()) {
+            return AuthResult.Error("Sign in to update your recovery phrase.")
+        }
+        val hashed = PasswordHasher.hashPassword(cleanRecovery)
+        dao.updateAccountRecovery(profile.email, hashed.hashBase64, hashed.saltBase64)
+        return AuthResult.Success(needsOnboarding = false)
+    }
+
+    /**
+     * Authenticates an existing local Gmail + Password account using constant-time hash verification.
+     */
+    suspend fun signInWithGmail(
+        gmail: String,
+        password: String,
+    ): AuthResult {
+        PasswordHasher.validateGmail(gmail)?.let { return AuthResult.Error(it) }
+        if (password.isEmpty()) {
+            return AuthResult.Error("Enter your password.")
+        }
+
+        val normalizedEmail = PasswordHasher.normalizeGmail(gmail)
+        val account = dao.getAccountByEmailSync(normalizedEmail)
+            ?: return AuthResult.Error("Invalid Gmail or password.")
+
+        val verified = PasswordHasher.verifyPassword(
+            password = password,
+            expectedHashBase64 = account.passwordHash,
+            saltBase64 = account.passwordSalt,
+        )
+        if (!verified) {
+            return AuthResult.Error("Invalid Gmail or password.")
+        }
+
+        val currentProfile = dao.getUserProfileSync()
+        val alreadyOnboarded = (currentProfile?.email == normalizedEmail && currentProfile.onboardingCompleted) ||
+            dao.countPlansSync() > 0
+
+        dao.upsertUserProfile(
+            UserProfileEntity(
+                id = 1,
+                displayName = account.displayName,
+                preferredUnit = currentProfile?.preferredUnit ?: WeightUnit.KG.name,
+                hasUnreadNotifications = currentProfile?.hasUnreadNotifications ?: false,
+                isSampleDataActive = currentProfile?.isSampleDataActive ?: false,
+                email = normalizedEmail,
+                isLoggedIn = true,
+                onboardingCompleted = alreadyOnboarded,
+            ),
+        )
+        return AuthResult.Success(needsOnboarding = !alreadyOnboarded)
+    }
+
+    /**
+     * Completes first-time guided setup after sign-up, persisting user preferences and
+     * optionally activating a starting split template or blank scratch plan.
+     */
+    suspend fun completeOnboarding(
+        displayName: String,
+        preferredUnit: WeightUnit,
+        selectedTemplate: PlanTemplate?,
+        buildFromScratch: Boolean,
+        customPlanName: String = "",
+    ) {
+        val existing = dao.getUserProfileSync()
+        val formattedName = displayName.trim().take(40).ifBlank { existing?.displayName ?: "ATHLETE" }.uppercase()
+        val activeEmail = existing?.email ?: ""
+
+        if (activeEmail.isNotBlank()) {
+            dao.updateAccountDisplayName(activeEmail, formattedName)
+        }
+
+        dao.upsertUserProfile(
+            UserProfileEntity(
+                id = 1,
+                displayName = formattedName,
+                preferredUnit = preferredUnit.name,
+                hasUnreadNotifications = false,
+                isSampleDataActive = false,
+                email = activeEmail,
+                isLoggedIn = true,
+                onboardingCompleted = true,
+            ),
+        )
+
+        when {
+            selectedTemplate != null -> {
+                createStandardAthleticPlan(
+                    planName = customPlanName.ifBlank { selectedTemplate.label },
+                    description = selectedTemplate.tagline,
+                    template = selectedTemplate,
+                )
+            }
+            buildFromScratch -> {
+                createBlankScratchPlan(
+                    planName = customPlanName.ifBlank { "MY TRAINING PLAN" },
+                    description = "Custom anatomical plan created during setup.",
+                )
+            }
+        }
+    }
+
+    suspend fun signOut() {
+        val existing = dao.getUserProfileSync() ?: return
+        dao.upsertUserProfile(existing.copy(isLoggedIn = false))
+    }
+
+    private val allPlansFlow: Flow<List<WorkoutPlan>> = combine(
+        dao.observeAllPlans(),
+        dao.observeAllWorkoutDays(),
+        dao.observeAllPlannedExercises(),
+    ) { planEntities, allDays, allPlannedExercises ->
+        val exercisesByDay = allPlannedExercises
+            .groupBy { it.workoutDayId }
+            .mapValues { (_, list) -> list.sortedBy { it.sortOrder }.map { it.toDomain() } }
+
+        val daysByPlan = allDays.groupBy { it.planId }
+
+        planEntities.map { plan ->
+            val days = daysByPlan[plan.id].orEmpty()
+                .sortedBy { it.dayOfWeek }
+                .map { day ->
+                    WorkoutDayPlan(
+                        id = day.id,
+                        planId = day.planId,
+                        dayOfWeek = day.dayOfWeek,
+                        title = day.title,
+                        muscleGroups = parseCsv(day.muscleGroupsCsv),
+                        isRestDay = day.isRestDay,
+                        estimatedDurationMinutes = day.estimatedDurationMinutes,
+                        heroImageKey = day.heroImageKey,
+                        exercises = exercisesByDay[day.id].orEmpty(),
+                    )
+                }
+
+            WorkoutPlan(
+                id = plan.id,
+                name = plan.name,
+                description = plan.description,
+                isActive = plan.isActive,
+                createdDate = TrainingDate.fromIsoStringOrNull(plan.createdDateIso) ?: clock.today(),
+                days = days,
+                isSampleData = plan.isSampleData,
+                isArchived = plan.isArchived,
+            )
+        }
+    }
+
+    private val customCatalogFlow: Flow<Pair<List<CustomMuscleGroup>, List<ExerciseDefinition>>> = combine(
+        dao.observeCustomMuscleGroups(),
+        dao.observeCustomExercises(),
+    ) { muscleEntities, exerciseEntities ->
+        val customMuscles = muscleEntities.map { it.toDomain() }
+        val customExercises = exerciseEntities.map { it.toDomain() }
+        customMuscles to customExercises
+    }
+
+    val dashboardDataFlow: Flow<DashboardRawData> = combine(
+        dao.observeUserProfile(),
+        allPlansFlow,
+        observeAllSessionRecords(),
+        customCatalogFlow,
+    ) { profileEntity, plans, sessions, (customMuscles, customExercises) ->
+        val profile = profileEntity.toDomain()
+        val activePlan = plans.firstOrNull { it.isActive }
+        DashboardRawData(
+            userProfile = profile,
+            activePlan = activePlan,
+            allSessions = sessions,
+            allPlans = plans,
+            customMuscleGroups = customMuscles,
+            customExercises = customExercises,
+        )
+    }
+
+    fun observeAllSessionRecords(): Flow<List<WorkoutSessionRecord>> = combine(
+        dao.observeAllSessions(),
+        dao.observeAllSessionSnapshots(),
+        dao.observeAllCompletedSets(),
+    ) { sessionEntities, snapshotEntities, setEntities ->
+        val setsBySnapshot = setEntities.groupBy { it.sessionExerciseId }
+        val snapshotsBySession = snapshotEntities.groupBy { it.sessionId }
+
+        sessionEntities.map { session ->
+            val snapshots = snapshotsBySession[session.id].orEmpty()
+                .sortedBy { it.sortOrder }
+                .map { snap ->
+                    SessionExerciseSnapshot(
+                        id = snap.id,
+                        sessionId = snap.sessionId,
+                        exerciseName = snap.exerciseName,
+                        muscleGroup = snap.muscleGroup,
+                        targetSets = snap.targetSets,
+                        targetReps = snap.targetReps,
+                        loadType = parseLoadType(snap.loadType),
+                        defaultWeight = snap.defaultWeight,
+                        weightUnit = parseWeightUnit(snap.weightUnit),
+                        sortOrder = snap.sortOrder,
+                        completedSets = setsBySnapshot[snap.id].orEmpty()
+                            .sortedBy { it.setNumber }
+                            .map { it.toDomain() },
+                        restSeconds = snap.restSeconds,
+                        catalogExerciseId = snap.catalogExerciseId,
+                        isSkipped = snap.isSkipped,
+                    )
+                }
+
+            WorkoutSessionRecord(
+                id = session.id,
+                sourcePlanId = session.sourcePlanId,
+                sourceWorkoutDayId = session.sourceWorkoutDayId,
+                scheduledDate = TrainingDate.fromIsoStringOrNull(session.scheduledDateIso) ?: clock.today(),
+                title = session.snapshotTitle,
+                muscleGroups = parseCsv(session.snapshotMuscleGroupsCsv),
+                heroImageKey = session.snapshotHeroImageKey,
+                status = parseSessionStatus(session.status),
+                startedAtMillis = session.startedAtMillis,
+                completedAtMillis = session.completedAtMillis,
+                durationSeconds = session.durationSeconds,
+                currentExerciseIndex = session.currentExerciseIndex,
+                exerciseSnapshots = snapshots,
+                isSampleData = session.isSampleData,
+            )
+        }
+    }
+
+    fun observeSessionRecord(sessionId: Long): Flow<WorkoutSessionRecord?> =
+        observeAllSessionRecords().map { list -> list.firstOrNull { it.id == sessionId } }
+
+    /**
+     * Atomically starts a workout session from a planned day.
+     */
+    suspend fun startWorkoutForDay(
+        workoutDayId: Long,
+        scheduledDate: TrainingDate = clock.today(),
+    ): StartWorkoutResult = startSessionMutex.withLock {
+        runCatching {
+            val workoutDay = dao.getWorkoutDaySync(workoutDayId)
+                ?: return@withLock StartWorkoutResult.Error("Workout day not found")
+            if (workoutDay.isRestDay) {
+                return@withLock StartWorkoutResult.Error("This day is scheduled as a recovery day.")
+            }
+            val plannedExercises = dao.getPlannedExercisesForDaySync(workoutDayId)
+            if (plannedExercises.isEmpty()) {
+                return@withLock StartWorkoutResult.Error(
+                    "Add at least one exercise to \"${workoutDay.title}\" in Plans before starting.",
+                )
+            }
+
+            when (
+                val outcome = dao.startSessionAtomically(
+                    workoutDay = workoutDay,
+                    plannedExercises = plannedExercises,
+                    scheduledDateIso = scheduledDate.toIsoString(),
+                    startedAtMillis = clock.currentTimeMillis(),
+                )
+            ) {
+                is StartSessionDbOutcome.CreatedNew ->
+                    StartWorkoutResult.OpenSession(outcome.sessionId, wasResumed = false)
+
+                is StartSessionDbOutcome.AlreadyActiveSameWorkout ->
+                    StartWorkoutResult.OpenSession(outcome.sessionId, wasResumed = true)
+
+                is StartSessionDbOutcome.ConflictWithOtherActive ->
+                    StartWorkoutResult.ActiveSessionConflict(
+                        activeSessionId = outcome.activeSession.id,
+                        activeSessionTitle = outcome.activeSession.snapshotTitle,
+                    )
+            }
+        }.getOrElse { error ->
+            StartWorkoutResult.Error(error.message ?: "Unable to start workout")
+        }
+    }
+
+    /**
+     * Persists a completed set immediately (zero animation blocking).
+     */
+    suspend fun logSet(
+        sessionId: Long,
+        sessionExerciseId: Long,
+        reps: Int,
+        weight: Double?,
+        weightUnit: WeightUnit,
+        loadType: ExerciseLoadType,
+        markAsPr: Boolean = false,
+    ): Long {
+        require(reps > 0) { "Reps must be positive" }
+        val existingSets = dao.getCompletedSetsForSessionSync(sessionId)
+            .filter { it.sessionExerciseId == sessionExerciseId }
+        val nextSetNumber = (existingSets.maxOfOrNull { it.setNumber } ?: 0) + 1
+
+        val insertedId = dao.insertCompletedSet(
+            CompletedSetEntity(
+                sessionId = sessionId,
+                sessionExerciseId = sessionExerciseId,
+                setNumber = nextSetNumber,
+                reps = reps,
+                weight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) weight?.takeIf { it > 0.0 } else null,
+                weightUnit = weightUnit.name,
+                loadType = loadType.name,
+                isPersonalRecord = markAsPr,
+                completedAtMillis = clock.currentTimeMillis(),
+            ),
+        )
+
+        val session = dao.getSessionByIdSync(sessionId)
+        val snapshots = dao.getSessionSnapshotsSync(sessionId)
+        if (session != null && snapshots.isNotEmpty()) {
+            val exIdx = snapshots.indexOfFirst { it.id == sessionExerciseId }
+            if (exIdx >= 0 && exIdx != session.currentExerciseIndex) {
+                dao.updateSession(session.copy(currentExerciseIndex = exIdx))
+            }
+        }
+        return insertedId
+    }
+
+    suspend fun updateCompletedSet(
+        setId: Long,
+        reps: Int,
+        weight: Double?,
+        weightUnit: WeightUnit,
+        isPersonalRecord: Boolean,
+    ) {
+        require(reps > 0) { "Reps must be positive" }
+        val existing = dao.getCompletedSetByIdSync(setId) ?: return
+        val loadType = parseLoadType(existing.loadType)
+        dao.updateCompletedSet(
+            existing.copy(
+                reps = reps.coerceIn(1, 500),
+                weight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) weight?.takeIf { it > 0.0 } else null,
+                weightUnit = weightUnit.name,
+                isPersonalRecord = isPersonalRecord,
+            ),
+        )
+    }
+
+    suspend fun removeLoggedSet(setId: Long) {
+        dao.deleteCompletedSetById(setId)
+    }
+
+    suspend fun updateCurrentExerciseIndex(sessionId: Long, exerciseIndex: Int) {
+        val session = dao.getSessionByIdSync(sessionId) ?: return
+        dao.updateSession(session.copy(currentExerciseIndex = exerciseIndex.coerceAtLeast(0)))
+    }
+
+    // --- Mid-Workout Adaptations (Snapshot-scoped; NEVER modifies future plans) ---
+    suspend fun toggleExerciseSkipped(snapshotId: Long, skipped: Boolean) {
+        val snap = dao.getSessionSnapshotByIdSync(snapshotId) ?: return
+        dao.updateSessionSnapshot(snap.copy(isSkipped = skipped))
+    }
+
+    suspend fun replaceSessionExercise(
+        snapshotId: Long,
+        newName: String,
+        newMuscleGroup: String,
+        loadType: ExerciseLoadType,
+        defaultWeight: Double?,
+        weightUnit: WeightUnit,
+        restSeconds: Int,
+        catalogExerciseId: String?,
+    ) {
+        val snap = dao.getSessionSnapshotByIdSync(snapshotId) ?: return
+        dao.updateSessionSnapshot(
+            snap.copy(
+                exerciseName = newName.trim().ifBlank { snap.exerciseName },
+                muscleGroup = newMuscleGroup.trim().ifBlank { snap.muscleGroup }.uppercase(),
+                loadType = loadType.name,
+                defaultWeight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) defaultWeight else null,
+                weightUnit = weightUnit.name,
+                restSeconds = restSeconds.coerceIn(15, 600),
+                catalogExerciseId = catalogExerciseId,
+                isSkipped = false,
+            ),
+        )
+    }
+
+    suspend fun addExerciseToActiveSession(
+        sessionId: Long,
+        name: String,
+        muscleGroup: String,
+        targetSets: Int,
+        targetReps: Int,
+        loadType: ExerciseLoadType,
+        defaultWeight: Double?,
+        weightUnit: WeightUnit,
+        restSeconds: Int = 90,
+        catalogExerciseId: String? = null,
+    ): Long {
+        val existing = dao.getSessionSnapshotsSync(sessionId)
+        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        return dao.insertSessionSnapshot(
+            SessionExerciseSnapshotEntity(
+                sessionId = sessionId,
+                sourcePlannedExerciseId = null,
+                exerciseName = name.trim().ifBlank { "Custom Exercise" },
+                muscleGroup = muscleGroup.trim().ifBlank { PresetMuscleGroup.CORE.name }.uppercase(),
+                targetSets = targetSets.coerceIn(1, 12),
+                targetReps = targetReps.coerceIn(1, 100),
+                loadType = loadType.name,
+                defaultWeight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) defaultWeight else null,
+                weightUnit = weightUnit.name,
+                sortOrder = nextOrder,
+                restSeconds = restSeconds.coerceIn(15, 600),
+                catalogExerciseId = catalogExerciseId,
+                isSkipped = false,
+            ),
+        )
+    }
+
+    suspend fun completeSession(sessionId: Long) {
+        val session = dao.getSessionByIdSync(sessionId) ?: return
+        if (session.status == SessionStatus.COMPLETED.name) return
+        val now = clock.currentTimeMillis()
+        val sets = dao.getCompletedSetsForSessionSync(sessionId)
+        val reliableDurationSec = computeReliableSessionDurationSeconds(
+            startedAtMillis = session.startedAtMillis,
+            completedAtMillis = now,
+            completedSetTimestamps = sets.map { it.completedAtMillis },
+        )
+        dao.updateSession(
+            session.copy(
+                status = SessionStatus.COMPLETED.name,
+                completedAtMillis = now,
+                durationSeconds = reliableDurationSec,
+            ),
+        )
+    }
+
+    /**
+     * Cancels an in-progress session honestly:
+     * - Never reports inflated wall-clock idle durations (durationSeconds = null).
+     * - Never counts toward completed sessions, weekly consistency, or PRs.
+     */
+    suspend fun cancelSession(sessionId: Long) {
+        val session = dao.getSessionByIdSync(sessionId) ?: return
+        if (session.status != SessionStatus.IN_PROGRESS.name) return
+        val now = clock.currentTimeMillis()
+        dao.updateSession(
+            session.copy(
+                status = SessionStatus.CANCELLED.name,
+                completedAtMillis = now,
+                durationSeconds = null,
+            ),
+        )
+    }
+
+    internal fun computeReliableSessionDurationSeconds(
+        startedAtMillis: Long,
+        completedAtMillis: Long,
+        completedSetTimestamps: List<Long>,
+    ): Long? {
+        val rawWallSec = ((completedAtMillis - startedAtMillis) / 1000L).coerceAtLeast(1L)
+        if (completedSetTimestamps.isEmpty()) {
+            // Do not display multi-hour idle clock when zero sets were recorded
+            return if (rawWallSec > 3 * 3600L) null else rawWallSec
+        }
+        val lastSetAt = completedSetTimestamps.maxOrNull() ?: completedAtMillis
+        val activeSpanSec = ((lastSetAt - startedAtMillis) / 1000L).coerceAtLeast(1L)
+        val trailingIdleSec = ((completedAtMillis - lastSetAt) / 1000L).coerceAtLeast(0L)
+        // If athlete left session open > 20 min after logging their final set, cap to active training span + 60s wrap-up
+        return if (trailingIdleSec > 20 * 60L) {
+            (activeSpanSec + 60L).coerceAtMost(rawWallSec)
+        } else {
+            rawWallSec
+        }
+    }
+
+    enum class PlanTemplate(val label: String, val tagline: String) {
+        ATHLETIC_5("5-DAY ANATOMICAL SPLIT", "Chest, Back, Shoulders, Arms, Legs & Core across 5 days"),
+        UPPER_LOWER_4("4-DAY UPPER / LOWER", "Balanced anatomical 4-day strength & hypertrophy block"),
+        FULL_BODY_3("3-DAY FULL BODY", "High-efficiency compound foundation across 3 training days"),
+    }
+
+    /**
+     * Creates a completely blank 7-day plan from scratch so the user assigns every muscle group & exercise.
+     */
+    suspend fun createBlankScratchPlan(
+        planName: String,
+        description: String,
+        createdDate: TrainingDate = clock.today(),
+    ): Long {
+        val trimmedName = planName.trim().ifBlank { "CUSTOM TRAINING PLAN" }
+        val now = clock.currentTimeMillis()
+        dao.deactivateAllPlans()
+        val planId = dao.insertPlan(
+            WorkoutPlanEntity(
+                name = trimmedName.uppercase(),
+                description = description.trim().ifBlank { "Custom user-authored anatomical training split." },
+                isActive = true,
+                createdDateIso = createdDate.toIsoString(),
+                updatedAtMillis = now,
+                isSampleData = false,
+            ),
+        )
+        for (dow in 1..7) {
+            dao.insertWorkoutDay(
+                WorkoutDayEntity(
+                    planId = planId,
+                    dayOfWeek = dow,
+                    title = if (dow == 7) "RECOVERY DAY" else "DAY $dow TRAINING",
+                    muscleGroupsCsv = "",
+                    isRestDay = dow == 7,
+                    estimatedDurationMinutes = null,
+                    heroImageKey = if (dow == 7) "recovery" else "strength",
+                    sortOrder = dow - 1,
+                ),
+            )
+        }
+        return planId
+    }
+
+    /**
+     * Creates a recommended template plan grounded strictly in anatomical muscle groups
+     * and verified catalog exercises.
+     */
+    suspend fun createStandardAthleticPlan(
+        planName: String,
+        description: String,
+        createdDate: TrainingDate = clock.today(),
+        template: PlanTemplate = PlanTemplate.ATHLETIC_5,
+    ): Long {
+        val trimmedName = planName.trim().ifBlank { "FOUNDATION STRENGTH" }
+        val now = clock.currentTimeMillis()
+        dao.deactivateAllPlans()
+        val planId = dao.insertPlan(
+            WorkoutPlanEntity(
+                name = trimmedName.uppercase(),
+                description = description.trim().ifBlank { template.tagline },
+                isActive = true,
+                createdDateIso = createdDate.toIsoString(),
+                updatedAtMillis = now,
+                isSampleData = false,
+            ),
+        )
+
+        val defaultDays: List<TemplateDay> = when (template) {
+            PlanTemplate.ATHLETIC_5 -> listOf(
+                TemplateDay(1, "CHEST, SHOULDERS & ARMS", listOf("CHEST", "SHOULDERS", "ARMS"), false, listOf("barbell_bench_press", "standing_overhead_press", "dumbbell_lateral_raise", "overhead_tricep_extension")),
+                TemplateDay(2, "LEGS & CORE", listOf("LEGS", "CORE"), false, listOf("high_bar_back_squat", "romanian_deadlift", "standing_calf_raise", "hanging_leg_raise")),
+                TemplateDay(3, "RECOVERY DAY", emptyList(), true, emptyList()),
+                TemplateDay(4, "BACK & ARMS", listOf("BACK", "ARMS"), false, listOf("strict_pull_up", "barbell_bent_over_row", "rope_face_pull", "dumbbell_bicep_curl")),
+                TemplateDay(5, "CHEST & SHOULDERS", listOf("CHEST", "SHOULDERS"), false, listOf("incline_dumbbell_press", "chest_lean_dips", "dumbbell_lateral_raise")),
+                TemplateDay(6, "LEGS, BACK & CORE", listOf("LEGS", "BACK", "CORE"), false, listOf("barbell_hip_thrust", "bulgarian_split_squat", "back_hyperextension", "pallof_press")),
+                TemplateDay(7, "REST DAY", emptyList(), true, emptyList()),
+            )
+            PlanTemplate.UPPER_LOWER_4 -> listOf(
+                TemplateDay(1, "CHEST, BACK & SHOULDERS", listOf("CHEST", "BACK", "SHOULDERS"), false, listOf("barbell_bench_press", "barbell_bent_over_row", "standing_overhead_press")),
+                TemplateDay(2, "LEGS & CORE", listOf("LEGS", "CORE"), false, listOf("high_bar_back_squat", "romanian_deadlift", "hanging_leg_raise")),
+                TemplateDay(3, "RECOVERY DAY", emptyList(), true, emptyList()),
+                TemplateDay(4, "CHEST, BACK & ARMS", listOf("CHEST", "BACK", "ARMS"), false, listOf("incline_dumbbell_press", "strict_pull_up", "dumbbell_bicep_curl", "overhead_tricep_extension")),
+                TemplateDay(5, "LEGS & CORE POWER", listOf("LEGS", "CORE"), false, listOf("barbell_hip_thrust", "bulgarian_split_squat", "standing_calf_raise", "cable_woodchop")),
+                TemplateDay(6, "ACTIVE RECOVERY", emptyList(), true, emptyList()),
+                TemplateDay(7, "REST DAY", emptyList(), true, emptyList()),
+            )
+            PlanTemplate.FULL_BODY_3 -> listOf(
+                TemplateDay(1, "LEGS, CHEST & BACK", listOf("LEGS", "CHEST", "BACK"), false, listOf("high_bar_back_squat", "barbell_bench_press", "barbell_bent_over_row")),
+                TemplateDay(2, "RECOVERY DAY", emptyList(), true, emptyList()),
+                TemplateDay(3, "LEGS, SHOULDERS & BACK", listOf("LEGS", "SHOULDERS", "BACK"), false, listOf("romanian_deadlift", "standing_overhead_press", "strict_pull_up")),
+                TemplateDay(4, "RECOVERY DAY", emptyList(), true, emptyList()),
+                TemplateDay(5, "LEGS, CHEST & CORE", listOf("LEGS", "CHEST", "CORE"), false, listOf("barbell_hip_thrust", "incline_dumbbell_press", "pallof_press")),
+                TemplateDay(6, "ACTIVE RECOVERY", emptyList(), true, emptyList()),
+                TemplateDay(7, "REST DAY", emptyList(), true, emptyList()),
+            )
+        }
+
+        defaultDays.forEachIndexed { idx, spec ->
+            val dayId = dao.insertWorkoutDay(
+                WorkoutDayEntity(
+                    planId = planId,
+                    dayOfWeek = spec.dow,
+                    title = spec.title,
+                    muscleGroupsCsv = spec.muscles.joinToString(","),
+                    isRestDay = spec.isRest,
+                    estimatedDurationMinutes = if (spec.isRest) null else 50,
+                    heroImageKey = if (spec.isRest) "recovery" else "strength",
+                    sortOrder = idx,
+                ),
+            )
+            if (!spec.isRest && spec.exerciseIds.isNotEmpty()) {
+                val planned = spec.exerciseIds.mapIndexedNotNull { exIdx, catalogId ->
+                    val def = ExerciseReferenceCatalog.findPresetById(catalogId) ?: return@mapIndexedNotNull null
+                    PlannedExerciseEntity(
+                        workoutDayId = dayId,
+                        name = def.name,
+                        muscleGroup = def.primaryGroup,
+                        targetSets = def.defaultSets,
+                        targetReps = def.defaultReps,
+                        loadType = def.loadType.name,
+                        defaultWeight = def.defaultWeightKg,
+                        weightUnit = WeightUnit.KG.name,
+                        sortOrder = exIdx,
+                        restSeconds = def.defaultRestSeconds,
+                        catalogExerciseId = def.id,
+                    )
+                }
+                if (planned.isNotEmpty()) {
+                    dao.insertPlannedExercises(planned)
+                }
+            }
+        }
+        return planId
+    }
+
+    suspend fun activateExistingPlan(planId: Long) {
+        dao.deactivateAllPlans()
+        dao.activatePlan(planId, clock.currentTimeMillis())
+    }
+
+    suspend fun deactivateAllPlans() {
+        dao.deactivateAllPlans()
+    }
+
+    suspend fun setPlanArchived(planId: Long, archived: Boolean) {
+        val currentActive = dao.getActivePlanSync()
+        dao.setPlanArchived(planId, archived, clock.currentTimeMillis())
+        if (archived && currentActive?.id == planId) {
+            val remaining = allPlansFlow.first().filter { !it.isArchived && it.id != planId }
+            remaining.firstOrNull()?.let { nextPlan ->
+                dao.activatePlan(nextPlan.id, clock.currentTimeMillis())
+            }
+        }
+    }
+
+    /**
+     * Deep-copies an entire workout plan (all 7 days and all planned exercises + notes).
+     */
+    suspend fun duplicatePlan(planId: Long, newName: String? = null): Long? {
+        val source = dao.getPlanByIdSync(planId) ?: return null
+        val sourceDays = dao.getWorkoutDaysForPlanSync(planId)
+        val now = clock.currentTimeMillis()
+        val copyTitle = (newName?.trim()?.takeIf { it.isNotEmpty() } ?: "${source.name} COPY").uppercase()
+        val newPlanId = dao.insertPlan(
+            WorkoutPlanEntity(
+                name = copyTitle,
+                description = source.description,
+                isActive = false,
+                createdDateIso = clock.today().toIsoString(),
+                updatedAtMillis = now,
+                isSampleData = false,
+                isArchived = false,
+            ),
+        )
+        sourceDays.forEach { day ->
+            val newDayId = dao.insertWorkoutDay(day.copy(id = 0, planId = newPlanId))
+            val dayExercises = dao.getPlannedExercisesForDaySync(day.id)
+            if (dayExercises.isNotEmpty()) {
+                dao.insertPlannedExercises(
+                    dayExercises.mapIndexed { idx, ex ->
+                        ex.copy(id = 0, workoutDayId = newDayId, sortOrder = idx)
+                    },
+                )
+            }
+        }
+        return newPlanId
+    }
+
+    suspend fun deletePlan(planId: Long) {
+        val currentActive = dao.getActivePlanSync()
+        dao.deletePlanById(planId)
+        if (currentActive?.id == planId) {
+            val remaining = allPlansFlow.first().filter { !it.isArchived }
+            remaining.firstOrNull()?.let { nextPlan ->
+                dao.activatePlan(nextPlan.id, clock.currentTimeMillis())
+            }
+        }
+    }
+
+    /**
+     * Modifies a planned day's title, anatomical muscles, or rest-day status.
+     * NEVER modifies historical WorkoutSessionEntity snapshots.
+     */
+    suspend fun updateWorkoutDayPlan(
+        workoutDayId: Long,
+        newTitle: String,
+        newMuscleGroups: List<String>,
+        isRestDay: Boolean,
+        estimatedDurationMinutes: Int?,
+    ) {
+        val existing = dao.getWorkoutDaySync(workoutDayId) ?: return
+        dao.updateWorkoutDay(
+            existing.copy(
+                title = newTitle.trim().ifBlank { existing.title }.uppercase(),
+                muscleGroupsCsv = newMuscleGroups
+                    .map { it.trim().uppercase() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .joinToString(","),
+                isRestDay = isRestDay,
+                estimatedDurationMinutes = if (isRestDay) null else estimatedDurationMinutes,
+                heroImageKey = if (isRestDay) "recovery" else "strength",
+            ),
+        )
+    }
+
+    suspend fun swapPlanDays(dayAId: Long, dayBId: Long) {
+        dao.swapDayOfWeek(dayAId, dayBId)
+    }
+
+    suspend fun duplicatePlanDay(sourceDayId: Long, targetDayId: Long) {
+        val source = dao.getWorkoutDaySync(sourceDayId) ?: return
+        val target = dao.getWorkoutDaySync(targetDayId) ?: return
+        if (source.id == target.id) return
+        val sourceExercises = dao.getPlannedExercisesForDaySync(sourceDayId)
+        dao.updateWorkoutDay(
+            target.copy(
+                title = source.title,
+                muscleGroupsCsv = source.muscleGroupsCsv,
+                isRestDay = source.isRestDay,
+                estimatedDurationMinutes = source.estimatedDurationMinutes,
+                heroImageKey = source.heroImageKey,
+            ),
+        )
+        dao.deletePlannedExercisesForDay(targetDayId)
+        if (sourceExercises.isNotEmpty()) {
+            dao.insertPlannedExercises(
+                sourceExercises.mapIndexed { idx, ex ->
+                    ex.copy(id = 0, workoutDayId = targetDayId, sortOrder = idx)
+                },
+            )
+        }
+    }
+
+    suspend fun addPlannedExerciseToDay(
+        workoutDayId: Long,
+        name: String,
+        muscleGroup: String,
+        targetSets: Int,
+        targetReps: Int,
+        loadType: ExerciseLoadType,
+        defaultWeight: Double?,
+        weightUnit: WeightUnit,
+        restSeconds: Int = 90,
+        catalogExerciseId: String? = null,
+        notes: String = "",
+    ) {
+        val existing = dao.getPlannedExercisesForDaySync(workoutDayId)
+        dao.insertPlannedExercises(
+            listOf(
+                PlannedExerciseEntity(
+                    workoutDayId = workoutDayId,
+                    name = name.trim().ifBlank { "Custom Exercise" },
+                    muscleGroup = muscleGroup.trim().ifBlank { PresetMuscleGroup.CHEST.name }.uppercase(),
+                    targetSets = targetSets.coerceIn(1, 12),
+                    targetReps = targetReps.coerceIn(1, 100),
+                    loadType = loadType.name,
+                    defaultWeight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) defaultWeight else null,
+                    weightUnit = weightUnit.name,
+                    sortOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1,
+                    restSeconds = restSeconds.coerceIn(15, 600),
+                    catalogExerciseId = catalogExerciseId,
+                    notes = notes.trim().take(300),
+                ),
+            ),
+        )
+        // If user added an exercise to a rest day, automatically flip it to an active training day
+        val day = dao.getWorkoutDaySync(workoutDayId)
+        if (day != null && day.isRestDay) {
+            dao.updateWorkoutDay(day.copy(isRestDay = false, heroImageKey = "strength"))
+        }
+    }
+
+    suspend fun updatePlannedExercise(
+        exerciseId: Long,
+        targetSets: Int,
+        targetReps: Int,
+        defaultWeight: Double?,
+        restSeconds: Int,
+        notes: String? = null,
+    ) {
+        val existing = dao.getPlannedExerciseByIdSync(exerciseId) ?: return
+        val loadType = parseLoadType(existing.loadType)
+        dao.updatePlannedExercise(
+            existing.copy(
+                targetSets = targetSets.coerceIn(1, 12),
+                targetReps = targetReps.coerceIn(1, 100),
+                defaultWeight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) defaultWeight else null,
+                restSeconds = restSeconds.coerceIn(15, 600),
+                notes = notes?.trim()?.take(300) ?: existing.notes,
+            ),
+        )
+    }
+
+    suspend fun reorderPlannedExercises(workoutDayId: Long, orderedExerciseIds: List<Long>) {
+        val existing = dao.getPlannedExercisesForDaySync(workoutDayId).associateBy { it.id }
+        val updated = orderedExerciseIds.mapIndexedNotNull { idx, id ->
+            existing[id]?.copy(sortOrder = idx)
+        }
+        if (updated.isNotEmpty()) {
+            dao.updatePlannedExercises(updated)
+        }
+    }
+
+    suspend fun removePlannedExercise(exerciseId: Long) {
+        dao.deletePlannedExerciseById(exerciseId)
+    }
+
+    // --- Custom Anatomical Muscle Groups & Custom Exercises (Isolated from Immutable Presets) ---
+    suspend fun createCustomMuscleGroup(name: String, parentGroup: PresetMuscleGroup?): Long {
+        val normalized = name.trim().uppercase()
+        require(normalized.isNotEmpty()) { "Muscle group name cannot be blank" }
+        return dao.insertCustomMuscleGroup(
+            CustomMuscleGroupEntity(
+                name = normalized,
+                parentGroup = parentGroup?.name,
+            ),
+        )
+    }
+
+    suspend fun deleteCustomMuscleGroup(id: Long) {
+        dao.deleteCustomMuscleGroupById(id)
+    }
+
+    suspend fun createCustomExercise(
+        name: String,
+        primaryGroup: String,
+        secondaryGroups: List<String>,
+        equipment: EquipmentCategory,
+        movementType: MovementClassification,
+        difficulty: ExerciseDifficulty,
+        loadType: ExerciseLoadType,
+        defaultSets: Int,
+        defaultReps: Int,
+        defaultRestSeconds: Int,
+        defaultWeightKg: Double?,
+        notes: String,
+    ): Long {
+        val trimmedName = name.trim()
+        require(trimmedName.isNotEmpty()) { "Exercise name cannot be blank" }
+        val normalizedPrimary = primaryGroup.trim().ifBlank { PresetMuscleGroup.CHEST.name }.uppercase()
+        val pose = ExerciseReferenceCatalog.defaultPoseForMuscle(normalizedPrimary)
+        return dao.insertCustomExercise(
+            CustomExerciseEntity(
+                name = trimmedName,
+                primaryGroup = normalizedPrimary,
+                secondaryGroupsCsv = secondaryGroups
+                    .map { it.trim().uppercase() }
+                    .filter { it.isNotEmpty() && it != normalizedPrimary }
+                    .distinct()
+                    .joinToString(","),
+                equipment = equipment.name,
+                movementType = movementType.name,
+                difficulty = difficulty.name,
+                loadType = loadType.name,
+                defaultSets = defaultSets.coerceIn(1, 12),
+                defaultReps = defaultReps.coerceIn(1, 100),
+                defaultRestSeconds = defaultRestSeconds.coerceIn(15, 600),
+                defaultWeightKg = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) defaultWeightKg else null,
+                notes = notes.trim(),
+                animationPose = pose.name,
+            ),
+        )
+    }
+
+    suspend fun deleteCustomExercise(customEntityId: Long) {
+        dao.deleteCustomExerciseById(customEntityId)
+    }
+
+    // --- Profile, Preferences & Local JSON Backup ---
+    suspend fun updateDisplayName(name: String) {
+        val existing = dao.getUserProfileSync()
+        val formatted = name.trim().take(40).ifBlank { "ATHLETE" }.uppercase()
+        if (existing != null && existing.email.isNotBlank()) {
+            dao.updateAccountDisplayName(existing.email, formatted)
+        }
+        dao.upsertUserProfile(
+            UserProfileEntity(
+                id = 1,
+                displayName = formatted,
+                preferredUnit = existing?.preferredUnit ?: WeightUnit.KG.name,
+                hasUnreadNotifications = existing?.hasUnreadNotifications ?: false,
+                isSampleDataActive = existing?.isSampleDataActive ?: false,
+                email = existing?.email ?: "",
+                isLoggedIn = existing?.isLoggedIn ?: false,
+                onboardingCompleted = existing?.onboardingCompleted ?: false,
+            ),
+        )
+    }
+
+    suspend fun updatePreferredUnit(unit: WeightUnit) {
+        val existing = dao.getUserProfileSync()
+        dao.upsertUserProfile(
+            UserProfileEntity(
+                id = 1,
+                displayName = existing?.displayName ?: "ATHLETE",
+                preferredUnit = unit.name,
+                hasUnreadNotifications = existing?.hasUnreadNotifications ?: false,
+                isSampleDataActive = existing?.isSampleDataActive ?: false,
+                email = existing?.email ?: "",
+                isLoggedIn = existing?.isLoggedIn ?: false,
+                onboardingCompleted = existing?.onboardingCompleted ?: false,
+            ),
+        )
+    }
+
+    suspend fun markNotificationsRead() {
+        val existing = dao.getUserProfileSync() ?: return
+        if (existing.hasUnreadNotifications) {
+            dao.upsertUserProfile(existing.copy(hasUnreadNotifications = false))
+        }
+    }
+
+    suspend fun resetSampleData() {
+        seeder.seedSampleTrainingBlock()
+    }
+
+    suspend fun clearAllData() {
+        seeder.clearAllDataToCleanSlate()
+    }
+
+    /**
+     * Generates a full-fidelity offline JSON export of user preferences, all plans/days/exercises,
+     * custom anatomical muscles & exercises, and complete workout history snapshots & sets.
+     * NEVER exports password hashes, salts, or recovery credentials.
+     */
+    suspend fun exportLocalBackupJson(): String {
+        val snapshot = dashboardDataFlow.first()
+        return TrainingBackupSerializer.exportToJson(
+            snapshot = snapshot,
+            exportedAtDate = clock.today(),
+        )
+    }
+
+    /**
+     * Validates and atomically restores a TRAINING JSON backup into Room without altering
+     * the user's local authentication credentials.
+     */
+    suspend fun importLocalBackupJson(rawJson: String): BackupRestoreResult {
+        val parsed = TrainingBackupSerializer.parseAndValidate(
+            rawJson = rawJson,
+            fallbackDate = clock.today(),
+            nowMillis = clock.currentTimeMillis(),
+        ).getOrElse { err ->
+            return BackupRestoreResult.Error(err.message ?: "Invalid TRAINING backup JSON.")
+        }
+
+        return runCatching {
+            dao.restoreFullBackupAtomically(parsed)
+            val currentProfile = dao.getUserProfileSync()
+            if (currentProfile != null) {
+                dao.upsertUserProfile(
+                    currentProfile.copy(
+                        displayName = parsed.displayName?.uppercase() ?: currentProfile.displayName,
+                        preferredUnit = parsed.preferredUnit?.name ?: currentProfile.preferredUnit,
+                        isSampleDataActive = false,
+                    ),
+                )
+            }
+            BackupRestoreResult.Success(
+                plansRestored = parsed.plans.size,
+                sessionsRestored = parsed.sessions.size,
+                customExercisesRestored = parsed.customExercises.size,
+            )
+        }.getOrElse { err ->
+            BackupRestoreResult.Error("Restore failed: ${err.message ?: "unexpected error"}")
+        }
+    }
+
+    // --- Mapping helpers ---
+    private fun UserProfileEntity?.toDomain(): UserProfile =
+        if (this == null) {
+            UserProfile(
+                displayName = "ATHLETE",
+                preferredUnit = WeightUnit.KG,
+                hasUnreadNotifications = false,
+                isSampleDataActive = false,
+                email = "",
+                isLoggedIn = false,
+                onboardingCompleted = false,
+            )
+        } else {
+            UserProfile(
+                displayName = displayName,
+                preferredUnit = parseWeightUnit(preferredUnit),
+                hasUnreadNotifications = hasUnreadNotifications,
+                isSampleDataActive = isSampleDataActive,
+                email = email,
+                isLoggedIn = isLoggedIn,
+                onboardingCompleted = onboardingCompleted,
+            )
+        }
+
+    private fun PlannedExerciseEntity.toDomain(): PlannedExercise = PlannedExercise(
+        id = id,
+        workoutDayId = workoutDayId,
+        name = name,
+        muscleGroup = muscleGroup,
+        targetSets = targetSets,
+        targetReps = targetReps,
+        loadType = parseLoadType(loadType),
+        defaultWeight = defaultWeight,
+        weightUnit = parseWeightUnit(weightUnit),
+        sortOrder = sortOrder,
+        restSeconds = restSeconds,
+        catalogExerciseId = catalogExerciseId,
+        notes = notes,
+    )
+
+    private fun CompletedSetEntity.toDomain(): CompletedSetRecord = CompletedSetRecord(
+        id = id,
+        sessionId = sessionId,
+        sessionExerciseId = sessionExerciseId,
+        setNumber = setNumber,
+        reps = reps,
+        weight = weight,
+        weightUnit = parseWeightUnit(weightUnit),
+        loadType = parseLoadType(loadType),
+        isPersonalRecord = isPersonalRecord,
+        completedAtMillis = completedAtMillis,
+    )
+
+    private fun CustomMuscleGroupEntity.toDomain(): CustomMuscleGroup = CustomMuscleGroup(
+        id = id,
+        name = name,
+        parentGroup = parentGroup?.let { raw -> PresetMuscleGroup.entries.firstOrNull { it.name == raw } },
+    )
+
+    private fun CustomExerciseEntity.toDomain(): ExerciseDefinition {
+        val primaryPreset = PresetMuscleGroup.entries.firstOrNull { it.name == primaryGroup.uppercase() }
+        val primarySubgroups = primaryPreset?.let { listOfNotNull(ExerciseReferenceCatalog.subgroupsFor(it).firstOrNull()) }.orEmpty()
+        val secondarySubgroups = parseCsv(secondaryGroupsCsv).mapNotNull { token ->
+            PresetMuscleSubgroup.entries.firstOrNull {
+                it.name.equals(token, ignoreCase = true) ||
+                    it.displayName.equals(token, ignoreCase = true) ||
+                    it.parent.name.equals(token, ignoreCase = true)
+            }
+        }
+        val parsedEquip = EquipmentCategory.entries.firstOrNull { it.name == equipment } ?: EquipmentCategory.DUMBBELL
+        val parsedMovement = MovementClassification.entries.firstOrNull { it.name == movementType } ?: MovementClassification.COMPOUND
+        val parsedDiff = ExerciseDifficulty.entries.firstOrNull { it.name == difficulty } ?: ExerciseDifficulty.INTERMEDIATE
+        val parsedPose = ExerciseAnimationPose.entries.firstOrNull { it.name == animationPose }
+            ?: ExerciseReferenceCatalog.defaultPoseForMuscle(primaryGroup)
+
+        return ExerciseDefinition(
+            id = "custom_$id",
+            name = name,
+            primaryGroup = primaryGroup.uppercase(),
+            primarySubgroups = primarySubgroups,
+            secondarySubgroups = secondarySubgroups,
+            equipment = parsedEquip,
+            movementType = parsedMovement,
+            difficulty = parsedDiff,
+            loadType = parseLoadType(loadType),
+            defaultSets = defaultSets,
+            defaultReps = defaultReps,
+            recommendedRepRange = "${(defaultReps - 2).coerceAtLeast(1)}–${defaultReps + 2} reps",
+            defaultRestSeconds = defaultRestSeconds,
+            defaultWeightKg = defaultWeightKg,
+            startingPosition = notes.ifBlank { "Custom user-authored exercise. Establish a braced, stable posture aligned with your target muscle." },
+            executionSteps = if (notes.isNotBlank()) {
+                listOf(notes, "Maintain controlled tempo through both concentric and eccentric phases.")
+            } else {
+                listOf(
+                    "Initiate movement through the target primary muscle with controlled tension.",
+                    "Lower under 2-second eccentric control to full comfortable range of motion.",
+                )
+            },
+            commonMistakes = listOf("Using excessive momentum instead of controlled muscular tension."),
+            breathingGuidance = "Inhale during the eccentric lowering phase; exhale smoothly through exertion.",
+            alternativeIds = emptyList(),
+            animationPose = parsedPose,
+            isCustom = true,
+            customEntityId = id,
+        )
+    }
+
+    private fun parseCsv(csv: String): List<String> =
+        csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun parseWeightUnit(raw: String): WeightUnit =
+        WeightUnit.entries.firstOrNull { it.name == raw } ?: WeightUnit.KG
+
+    private fun parseLoadType(raw: String): ExerciseLoadType =
+        ExerciseLoadType.entries.firstOrNull { it.name == raw } ?: ExerciseLoadType.EXTERNAL_WEIGHT
+
+    private fun parseSessionStatus(raw: String): SessionStatus =
+        SessionStatus.entries.firstOrNull { it.name == raw } ?: SessionStatus.COMPLETED
+
+    private data class TemplateDay(
+        val dow: Int,
+        val title: String,
+        val muscles: List<String>,
+        val isRest: Boolean,
+        val exerciseIds: List<String>,
+    )
+}

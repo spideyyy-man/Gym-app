@@ -1,0 +1,1194 @@
+package com.example.feature.destinations
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.designsystem.ActionButtonState
+import com.example.core.designsystem.EditorialDivider
+import com.example.core.designsystem.EditorialSectionHeader
+import com.example.core.designsystem.EditorialStatusTag
+import com.example.core.designsystem.TrainingMotion
+import com.example.core.designsystem.TrainingPrimaryButton
+import com.example.core.designsystem.TrainingSecondaryButton
+import com.example.core.designsystem.TrainingTactileIconButton
+import com.example.core.designsystem.pressableScale
+import com.example.data.local.ExerciseLoadType
+import com.example.data.local.WeightUnit
+import com.example.data.repository.TrainingRepository
+import com.example.domain.model.ExerciseReferenceCatalog
+import com.example.domain.model.PlannedExercise
+import com.example.domain.model.PresetMuscleGroup
+import com.example.domain.model.WorkoutDayPlan
+import com.example.ui.theme.TrainingMonoStyles
+import com.example.ui.theme.TrainingTheme
+import kotlinx.coroutines.launch
+
+/**
+ * TRAINING 2.0 Muscle-Group-First Workout Planner.
+ *
+ * - Multi-plan switcher strip + "+ NEW PLAN" modal (Build From Scratch + Recommended Templates).
+ * - Visual Anatomical Muscle Group assignment per day (6 preset major groups + inline custom muscle authoring).
+ * - Reorder days (Move Up/Down), Duplicate Day, Browse Exercises pre-filtered by day's assigned muscles.
+ * - Inline exercise prescription editing (sets, reps, weight, rest seconds), exercise reordering, and Undo removal.
+ * - Strict Planned vs. Actual separation: modifying any plan never alters completed session snapshots.
+ */
+@Composable
+fun PlansDestinationScreen(
+    repository: TrainingRepository,
+    onPlanCreatedReturnHome: () -> Unit,
+    onBrowseExercisesForDay: (dayId: Long, primaryMuscleFilter: String?) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier,
+) {
+    val colors = TrainingTheme.colors
+    val reducedMotion = TrainingTheme.reducedMotion
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val rawData by repository.dashboardDataFlow.collectAsStateWithLifecycle(initialValue = null)
+
+    var newPlanName by rememberSaveable { mutableStateOf("") }
+    var buildFromScratchInline by rememberSaveable { mutableStateOf(false) }
+    var selectedTemplate by remember { mutableStateOf(TrainingRepository.PlanTemplate.ATHLETIC_5) }
+    var createButtonState by remember { mutableStateOf(ActionButtonState.IDLE) }
+
+    var expandedDayId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
+    var addingExerciseToDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
+    var duplicatingDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
+    var editingExercise by remember { mutableStateOf<PlannedExercise?>(null) }
+    var showCreateNewPlanModal by rememberSaveable { mutableStateOf(false) }
+    var showPlanReviewDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeletePlanConfirm by rememberSaveable { mutableStateOf(false) }
+    var showArchivedPlans by rememberSaveable { mutableStateOf(false) }
+
+    val preferredUnit = rawData?.userProfile?.preferredUnit ?: WeightUnit.KG
+    val customMuscles = rawData?.customMuscleGroups.orEmpty()
+    val customExercises = rawData?.customExercises.orEmpty()
+    val allCatalogExercises = remember(customExercises) {
+        ExerciseReferenceCatalog.presetExercises + customExercises
+    }
+    val allPlans = rawData?.allPlans.orEmpty()
+    val visiblePlans = remember(allPlans, showArchivedPlans) {
+        if (showArchivedPlans) allPlans else allPlans.filter { !it.isArchived }
+    }
+    val archivedCount = remember(allPlans) { allPlans.count { it.isArchived } }
+    val activePlan = rawData?.activePlan
+
+    val availableMuscles = remember(customMuscles) {
+        (PresetMuscleGroup.entries.map { it.name } + customMuscles.map { it.name.uppercase() }).distinct()
+    }
+
+    editingDay?.let { dayToEdit ->
+        EditWorkoutDayDialog(
+            day = dayToEdit,
+            customMuscleGroups = customMuscles,
+            onDismiss = { editingDay = null },
+            onCreateCustomMuscle = { newMuscle ->
+                scope.launch {
+                    repository.createCustomMuscleGroup(newMuscle, parentGroup = null)
+                    snackbarHostState.showSnackbar("Created custom muscle group: $newMuscle")
+                }
+            },
+            onSave = { title, muscles, isRest ->
+                editingDay = null
+                scope.launch {
+                    repository.updateWorkoutDayPlan(
+                        workoutDayId = dayToEdit.id,
+                        newTitle = title,
+                        newMuscleGroups = muscles,
+                        isRestDay = isRest,
+                        estimatedDurationMinutes = if (isRest) null else dayToEdit.estimatedDurationMinutes ?: 50,
+                    )
+                }
+            },
+        )
+    }
+
+    addingExerciseToDay?.let { targetDay ->
+        AddExerciseDialog(
+            day = targetDay,
+            availableMuscles = availableMuscles,
+            catalogExercises = allCatalogExercises,
+            preferredUnit = preferredUnit,
+            onDismiss = { addingExerciseToDay = null },
+            onAddMultipleFromCatalog = { chosenList ->
+                addingExerciseToDay = null
+                scope.launch {
+                    chosenList.forEach { ex ->
+                        repository.addPlannedExerciseToDay(
+                            workoutDayId = targetDay.id,
+                            name = ex.name,
+                            muscleGroup = ex.primaryGroup,
+                            targetSets = ex.defaultSets,
+                            targetReps = ex.defaultReps,
+                            loadType = ex.loadType,
+                            defaultWeight = ex.defaultWeightKg,
+                            weightUnit = preferredUnit,
+                            restSeconds = ex.defaultRestSeconds,
+                            catalogExerciseId = ex.id,
+                        )
+                    }
+                    snackbarHostState.showSnackbar("Added ${chosenList.size} exercise(s) to ${targetDay.title}")
+                }
+            },
+            onAdd = { name, muscle, sets, reps, restSec, loadType, defaultWeight, catalogId, notes ->
+                addingExerciseToDay = null
+                scope.launch {
+                    repository.addPlannedExerciseToDay(
+                        workoutDayId = targetDay.id,
+                        name = name,
+                        muscleGroup = muscle,
+                        targetSets = sets,
+                        targetReps = reps,
+                        loadType = loadType,
+                        defaultWeight = defaultWeight,
+                        weightUnit = preferredUnit,
+                        restSeconds = restSec,
+                        catalogExerciseId = catalogId,
+                        notes = notes,
+                    )
+                }
+            },
+        )
+    }
+
+    editingExercise?.let { exToEdit ->
+        EditExercisePrescriptionDialog(
+            exercise = exToEdit,
+            onDismiss = { editingExercise = null },
+            onSave = { sets, reps, weight, restSec, notes ->
+                editingExercise = null
+                scope.launch {
+                    repository.updatePlannedExercise(
+                        exerciseId = exToEdit.id,
+                        targetSets = sets,
+                        targetReps = reps,
+                        defaultWeight = weight,
+                        restSeconds = restSec,
+                        notes = notes,
+                    )
+                }
+            },
+        )
+    }
+
+    duplicatingDay?.let { source ->
+        DuplicateDayDialog(
+            sourceDay = source,
+            allDays = activePlan?.days.orEmpty(),
+            onDismiss = { duplicatingDay = null },
+            onDuplicateTo = { target ->
+                duplicatingDay = null
+                scope.launch {
+                    repository.duplicatePlanDay(source.id, target.id)
+                    snackbarHostState.showSnackbar("Copied ${source.title} into Day ${target.dayOfWeek}")
+                }
+            },
+        )
+    }
+
+    if (showPlanReviewDialog && activePlan != null) {
+        PlanReviewDialog(
+            plan = activePlan,
+            onDismiss = { showPlanReviewDialog = false },
+        )
+    }
+
+    if (showDeletePlanConfirm && activePlan != null) {
+        AlertDialog(
+            onDismissRequest = { showDeletePlanConfirm = false },
+            containerColor = colors.elevatedSurface,
+            title = {
+                Text("DELETE PLAN?", style = MaterialTheme.typography.headlineSmall, color = colors.primaryText)
+            },
+            text = {
+                Text(
+                    text = "Deletes \"${activePlan.name}\". All completed workout sessions in your history remain safely preserved.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.secondaryText,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeletePlanConfirm = false
+                        val deletedName = activePlan.name
+                        val deletedId = activePlan.id
+                        scope.launch {
+                            repository.deletePlan(deletedId)
+                            snackbarHostState.showSnackbar("Deleted plan: $deletedName")
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_delete_plan_button"),
+                ) {
+                    Text("DELETE", color = colors.warning)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeletePlanConfirm = false }) {
+                    Text("CANCEL", color = colors.secondaryText)
+                }
+            },
+        )
+    }
+
+    if (showCreateNewPlanModal) {
+        CreateNewPlanDialog(
+            onDismiss = { showCreateNewPlanModal = false },
+            onCreateFromScratch = { name ->
+                showCreateNewPlanModal = false
+                scope.launch {
+                    repository.createBlankScratchPlan(planName = name, description = "Custom anatomical split built from scratch.")
+                    snackbarHostState.showSnackbar("Created blank plan: $name")
+                }
+            },
+            onCreateFromTemplate = { name, template ->
+                showCreateNewPlanModal = false
+                scope.launch {
+                    repository.createStandardAthleticPlan(
+                        planName = name,
+                        description = template.tagline,
+                        template = template,
+                    )
+                    snackbarHostState.showSnackbar("Activated $name")
+                }
+            },
+        )
+    }
+
+    Scaffold(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .testTag("plans_destination_screen"),
+        containerColor = colors.background,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxSize()
+                    .testTag("plans_list"),
+                contentPadding = PaddingValues(top = 20.dp, bottom = 36.dp),
+            ) {
+                item(key = "plans_header") {
+                    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                EditorialSectionHeader(eyebrow = "WORKOUT PLANNER")
+                            }
+                            if (activePlan != null) {
+                                val newPlanInteraction = remember { MutableInteractionSource() }
+                                val isNewPlanPressed by newPlanInteraction.collectIsPressedAsState()
+                                val newPlanBorder by animateColorAsState(
+                                    targetValue = if (isNewPlanPressed) colors.accent else colors.accent.copy(alpha = 0.45f),
+                                    animationSpec = TrainingMotion.microTween(reducedMotion),
+                                    label = "new_plan_border",
+                                )
+                                Surface(
+                                    color = colors.accentSubtle,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, newPlanBorder),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .pressableScale(newPlanInteraction, pressedScale = 0.92f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(
+                                            interactionSource = newPlanInteraction,
+                                            indication = LocalIndication.current,
+                                            role = Role.Button,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showCreateNewPlanModal = true
+                                            },
+                                        )
+                                        .testTag("plans_new_plan_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Add,
+                                            contentDescription = "Create new workout plan",
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "NEW PLAN",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.accent,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = activePlan?.name ?: "CREATE TRAINING BLOCK",
+                            style = MaterialTheme.typography.displayMedium,
+                            color = colors.primaryText,
+                            modifier = Modifier.testTag("plans_screen_title"),
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = activePlan?.description
+                                ?: "Choose a recommended anatomical template or build your 7-day plan completely from scratch.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.secondaryText,
+                        )
+
+                        // Multi-plan switcher strip + Archived toggle
+                        if (allPlans.size > 1 || archivedCount > 0) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                visiblePlans.forEach { plan ->
+                                    val switchInteraction = remember { MutableInteractionSource() }
+                                    val chipBg by animateColorAsState(
+                                        targetValue = if (plan.isActive) colors.accent else colors.secondarySurface,
+                                        animationSpec = TrainingMotion.microTween(reducedMotion),
+                                        label = "switch_plan_bg_${plan.id}",
+                                    )
+                                    val chipBorder by animateColorAsState(
+                                        targetValue = if (plan.isActive) colors.accent else colors.divider,
+                                        animationSpec = TrainingMotion.microTween(reducedMotion),
+                                        label = "switch_plan_border_${plan.id}",
+                                    )
+                                    val chipText by animateColorAsState(
+                                        targetValue = if (plan.isActive) colors.onAccent else colors.primaryText,
+                                        animationSpec = TrainingMotion.microTween(reducedMotion),
+                                        label = "switch_plan_text_${plan.id}",
+                                    )
+                                    Surface(
+                                        color = chipBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, chipBorder),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .pressableScale(switchInteraction, pressedScale = 0.92f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(
+                                                interactionSource = switchInteraction,
+                                                indication = LocalIndication.current,
+                                                role = Role.Tab,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    if (!plan.isActive) {
+                                                        scope.launch { repository.activateExistingPlan(plan.id) }
+                                                    }
+                                                },
+                                            )
+                                            .testTag("switch_plan_${plan.id}"),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        ) {
+                                            Text(
+                                                text = if (plan.isArchived) "${plan.name} (ARCHIVED)" else plan.name,
+                                                style = TrainingMonoStyles.microCaption,
+                                                color = chipText,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (archivedCount > 0) {
+                                    TextButton(
+                                        onClick = { showArchivedPlans = !showArchivedPlans },
+                                        modifier = Modifier.testTag("toggle_archived_plans_button"),
+                                    ) {
+                                        Text(
+                                            text = if (showArchivedPlans) "HIDE ARCHIVED" else "ARCHIVED ($archivedCount)",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.secondaryText,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (activePlan != null) {
+                            val trainCount = activePlan.days.count { !it.isRestDay }
+                            val restCount = activePlan.days.count { it.isRestDay }
+                            val incompleteCount = activePlan.incompleteTrainingDayCount
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                EditorialStatusTag(
+                                    label = "ACTIVE",
+                                    containerColor = colors.accent,
+                                    contentColor = colors.onAccent,
+                                )
+                                EditorialStatusTag(
+                                    label = "$trainCount TRAINING DAYS",
+                                    containerColor = colors.accentSubtle,
+                                    contentColor = colors.accent,
+                                    leadingDotColor = colors.accent,
+                                )
+                                EditorialStatusTag(
+                                    label = "$restCount REST DAYS",
+                                    containerColor = colors.elevatedSurface,
+                                    contentColor = colors.secondaryText,
+                                )
+                            }
+
+                            // Incomplete training day warning banner
+                            if (incompleteCount > 0) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Surface(
+                                    color = colors.warningSubtle,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("plans_incomplete_warning_banner"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.WarningAmber,
+                                            contentDescription = null,
+                                            tint = colors.warning,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = "$incompleteCount training day(s) have 0 exercises. Tap a day below to assign muscles & select exercises.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.primaryText,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Saved Plan Management Bar: Review, Duplicate, Archive, Delete
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                DayUtilityChip(
+                                    label = "REVIEW",
+                                    icon = Icons.Filled.Checklist,
+                                    enabled = true,
+                                    onClick = { showPlanReviewDialog = true },
+                                    testTag = "plan_review_button",
+                                )
+                                DayUtilityChip(
+                                    label = "DUPLICATE PLAN",
+                                    icon = Icons.Filled.ContentCopy,
+                                    enabled = true,
+                                    onClick = {
+                                        scope.launch {
+                                            repository.duplicatePlan(activePlan.id)
+                                            snackbarHostState.showSnackbar("Duplicated ${activePlan.name}")
+                                        }
+                                    },
+                                    testTag = "plan_duplicate_button",
+                                )
+                                DayUtilityChip(
+                                    label = if (activePlan.isArchived) "UNARCHIVE" else "ARCHIVE",
+                                    icon = if (activePlan.isArchived) Icons.Filled.Unarchive else Icons.Filled.Archive,
+                                    enabled = true,
+                                    onClick = {
+                                        scope.launch {
+                                            repository.setPlanArchived(activePlan.id, !activePlan.isArchived)
+                                            snackbarHostState.showSnackbar(
+                                                if (activePlan.isArchived) "Restored ${activePlan.name}" else "Archived ${activePlan.name}",
+                                            )
+                                        }
+                                    },
+                                    testTag = "plan_archive_button",
+                                )
+                                DayUtilityChip(
+                                    label = "DELETE",
+                                    icon = Icons.Filled.DeleteOutline,
+                                    enabled = true,
+                                    onClick = { showDeletePlanConfirm = true },
+                                    testTag = "plan_delete_button",
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(18.dp))
+                        EditorialDivider()
+                    }
+                }
+
+                if (activePlan == null) {
+                    item(key = "plan_builder") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "BUILD FROM SCRATCH OR RECOMMENDED TEMPLATE",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.secondaryText,
+                            )
+
+                            // Blank From Scratch option
+                            val scratchInteraction = remember { MutableInteractionSource() }
+                            val scratchBg by animateColorAsState(
+                                targetValue = if (buildFromScratchInline) colors.accentSubtle else colors.secondarySurface,
+                                animationSpec = TrainingMotion.microTween(reducedMotion),
+                                label = "scratch_card_bg",
+                            )
+                            val scratchBorder by animateColorAsState(
+                                targetValue = if (buildFromScratchInline) colors.accent else colors.divider,
+                                animationSpec = TrainingMotion.microTween(reducedMotion),
+                                label = "scratch_card_border",
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .pressableScale(scratchInteraction, pressedScale = 0.975f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(scratchBg)
+                                    .border(
+                                        width = 1.dp,
+                                        color = scratchBorder,
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                    .clickable(
+                                        interactionSource = scratchInteraction,
+                                        indication = LocalIndication.current,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            buildFromScratchInline = true
+                                        },
+                                    )
+                                    .padding(16.dp)
+                                    .testTag("plan_template_SCRATCH"),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "BUILD FROM SCRATCH",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = if (buildFromScratchInline) colors.accent else colors.primaryText,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Start with 7 configurable blank days and assign anatomical muscle groups yourself.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText,
+                                    )
+                                }
+                                if (buildFromScratchInline) {
+                                    EditorialStatusTag(
+                                        label = "SELECTED",
+                                        containerColor = colors.accent,
+                                        contentColor = colors.onAccent,
+                                    )
+                                }
+                            }
+
+                            TrainingRepository.PlanTemplate.entries.forEach { template ->
+                                val isSelected = !buildFromScratchInline && selectedTemplate == template
+                                val templateInteraction = remember { MutableInteractionSource() }
+                                val tplBg by animateColorAsState(
+                                    targetValue = if (isSelected) colors.accentSubtle else colors.secondarySurface,
+                                    animationSpec = TrainingMotion.microTween(reducedMotion),
+                                    label = "tpl_bg_${template.name}",
+                                )
+                                val tplBorder by animateColorAsState(
+                                    targetValue = if (isSelected) colors.accent else colors.divider,
+                                    animationSpec = TrainingMotion.microTween(reducedMotion),
+                                    label = "tpl_border_${template.name}",
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pressableScale(templateInteraction, pressedScale = 0.975f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(tplBg)
+                                        .border(
+                                            width = 1.dp,
+                                            color = tplBorder,
+                                            shape = RoundedCornerShape(14.dp),
+                                        )
+                                        .clickable(
+                                            interactionSource = templateInteraction,
+                                            indication = LocalIndication.current,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                buildFromScratchInline = false
+                                                selectedTemplate = template
+                                            },
+                                        )
+                                        .padding(16.dp)
+                                        .testTag("plan_template_${template.name}"),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = template.label,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = if (isSelected) colors.accent else colors.primaryText,
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = template.tagline,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.secondaryText,
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        EditorialStatusTag(
+                                            label = "SELECTED",
+                                            containerColor = colors.accent,
+                                            contentColor = colors.onAccent,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            OutlinedTextField(
+                                value = newPlanName,
+                                onValueChange = { newPlanName = it },
+                                label = { Text("BLOCK NAME (OPTIONAL)", style = MaterialTheme.typography.labelSmall) },
+                                placeholder = { Text("e.g. WINTER STRENGTH BLOCK") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = colors.accent,
+                                    unfocusedBorderColor = colors.divider,
+                                    focusedTextColor = colors.primaryText,
+                                    unfocusedTextColor = colors.primaryText,
+                                    focusedContainerColor = colors.secondarySurface,
+                                    unfocusedContainerColor = colors.secondarySurface,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_plan_name_input"),
+                            )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            TrainingPrimaryButton(
+                                text = if (buildFromScratchInline) "CREATE BLANK PLAN" else "ACTIVATE ${selectedTemplate.label}",
+                                loadingText = "CREATING…",
+                                successText = "PLAN ACTIVE",
+                                buttonState = createButtonState,
+                                trailingIcon = Icons.Filled.Add,
+                                onClick = {
+                                    if (createButtonState != ActionButtonState.IDLE) return@TrainingPrimaryButton
+                                    createButtonState = ActionButtonState.LOADING
+                                    scope.launch {
+                                        if (buildFromScratchInline) {
+                                            repository.createBlankScratchPlan(
+                                                planName = newPlanName.ifBlank { "CUSTOM ANATOMICAL SPLIT" },
+                                                description = "Custom user-authored anatomical split.",
+                                            )
+                                            createButtonState = ActionButtonState.IDLE
+                                        } else {
+                                            repository.createStandardAthleticPlan(
+                                                planName = newPlanName.ifBlank { selectedTemplate.label },
+                                                description = selectedTemplate.tagline,
+                                                template = selectedTemplate,
+                                            )
+                                            createButtonState = ActionButtonState.IDLE
+                                            onPlanCreatedReturnHome()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_plan_submit_button"),
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(activePlan.days, key = { _, d -> d.id }) { dayIndex, day ->
+                        val isExpanded = expandedDayId == day.id
+                        val dowLabel = when (day.dayOfWeek) {
+                            1 -> "MON"
+                            2 -> "TUE"
+                            3 -> "WED"
+                            4 -> "THU"
+                            5 -> "FRI"
+                            6 -> "SAT"
+                            else -> "SUN"
+                        }
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val chevronRotation by animateFloatAsState(
+                            targetValue = if (isExpanded) 180f else 0f,
+                            animationSpec = TrainingMotion.popSpring(reducedMotion),
+                            label = "day_chevron_rot_${day.id}",
+                        )
+                        val chevronTint by animateColorAsState(
+                            targetValue = if (isExpanded) colors.accent else colors.mutedText,
+                            animationSpec = TrainingMotion.microTween(reducedMotion),
+                            label = "day_chevron_tint_${day.id}",
+                        )
+
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .pressableScale(interactionSource, pressedScale = 0.985f, pressDepthDp = 1.dp)
+                                    .clickable(
+                                        interactionSource = interactionSource,
+                                        indication = LocalIndication.current,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            expandedDayId = if (isExpanded) null else day.id
+                                        },
+                                    )
+                                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                                    .testTag("plan_day_row_${day.dayOfWeek}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = dowLabel,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        color = if (day.isRestDay) colors.mutedText else colors.accent,
+                                        modifier = Modifier.width(50.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = day.title.uppercase(),
+                                                style = MaterialTheme.typography.titleLarge,
+                                                color = colors.primaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (day.isIncompleteTrainingDay) {
+                                                EditorialStatusTag(
+                                                    label = "0 EX",
+                                                    containerColor = colors.warningSubtle,
+                                                    contentColor = colors.warning,
+                                                    modifier = Modifier.testTag("incomplete_day_badge_${day.dayOfWeek}"),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = when {
+                                                day.isRestDay -> "REST & RECOVERY DAY"
+                                                day.isIncompleteTrainingDay -> "INCOMPLETE · TAP TO SELECT EXERCISES"
+                                                day.muscleGroups.isEmpty() -> "${day.exercises.size} EXERCISES  ·  ASSIGN MUSCLES"
+                                                else -> "${day.exercises.size} EXERCISES  ·  ${day.muscleGroups.joinToString(", ")}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (day.isIncompleteTrainingDay) colors.warning else colors.secondaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TrainingTactileIconButton(
+                                        icon = Icons.Filled.Edit,
+                                        contentDescription = "Edit $dowLabel muscles and title",
+                                        containerColor = colors.secondarySurface.copy(alpha = 0.65f),
+                                        iconTint = colors.secondaryText,
+                                        pressedTint = colors.accent,
+                                        buttonSize = 36.dp,
+                                        iconSize = 18.dp,
+                                        showBorder = false,
+                                        onClick = { editingDay = day },
+                                        modifier = Modifier.testTag("edit_day_button_${day.dayOfWeek}"),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.ExpandMore,
+                                        contentDescription = if (isExpanded) "Collapse $dowLabel" else "Expand $dowLabel",
+                                        tint = chevronTint,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .graphicsLayer { rotationZ = chevronRotation },
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(visible = isExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.secondarySurface)
+                                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    // Day utility toolbar: Reorder Up/Down & Duplicate Day
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        DayUtilityChip(
+                                            label = "MOVE UP",
+                                            icon = Icons.Filled.ArrowUpward,
+                                            enabled = dayIndex > 0,
+                                            onClick = {
+                                                val prevDay = activePlan.days.getOrNull(dayIndex - 1) ?: return@DayUtilityChip
+                                                scope.launch { repository.swapPlanDays(day.id, prevDay.id) }
+                                            },
+                                            testTag = "swap_day_up_${day.dayOfWeek}",
+                                        )
+                                        DayUtilityChip(
+                                            label = "MOVE DOWN",
+                                            icon = Icons.Filled.ArrowDownward,
+                                            enabled = dayIndex < activePlan.days.lastIndex,
+                                            onClick = {
+                                                val nextDay = activePlan.days.getOrNull(dayIndex + 1) ?: return@DayUtilityChip
+                                                scope.launch { repository.swapPlanDays(day.id, nextDay.id) }
+                                            },
+                                            testTag = "swap_day_down_${day.dayOfWeek}",
+                                        )
+                                        DayUtilityChip(
+                                            label = "DUPLICATE",
+                                            icon = Icons.Filled.ContentCopy,
+                                            enabled = true,
+                                            onClick = { duplicatingDay = day },
+                                            testTag = "duplicate_day_button_${day.dayOfWeek}",
+                                        )
+                                    }
+
+                                    if (day.isRestDay) {
+                                        Text(
+                                            text = "Scheduled recovery day. Tap Edit to assign anatomical muscles and convert to a training day.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.secondaryText,
+                                        )
+                                    } else {
+                                        if (day.exercises.isEmpty()) {
+                                            Text(
+                                                text = "No exercises assigned yet. Browse the animated library or quick-add below.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.mutedText,
+                                            )
+                                        } else {
+                                            day.exercises.forEachIndexed { exIdx, ex ->
+                                                val exRowInteraction = remember { MutableInteractionSource() }
+                                                val isExPressed by exRowInteraction.collectIsPressedAsState()
+                                                val exRowBorder by animateColorAsState(
+                                                    targetValue = if (isExPressed) colors.accent.copy(alpha = 0.55f) else colors.divider.copy(alpha = 0.4f),
+                                                    animationSpec = TrainingMotion.microTween(reducedMotion),
+                                                    label = "planned_ex_border_${ex.id}",
+                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .pressableScale(exRowInteraction, pressedScale = 0.98f)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(colors.elevatedSurface.copy(alpha = 0.45f))
+                                                        .border(1.dp, exRowBorder, RoundedCornerShape(12.dp))
+                                                        .clickable(
+                                                            interactionSource = exRowInteraction,
+                                                            indication = LocalIndication.current,
+                                                            onClick = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                editingExercise = ex
+                                                            },
+                                                        )
+                                                        .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp)
+                                                        .testTag("planned_exercise_row_${ex.id}"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = ex.name.uppercase(),
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            color = colors.primaryText,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        val loadDesc = if (ex.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && ex.defaultWeight != null) {
+                                                            "${ex.targetSets}×${ex.targetReps}  ·  ${formatWeightTrimmed(ex.defaultWeight)} ${ex.weightUnit.label}  ·  ${ex.restSeconds}S REST"
+                                                        } else {
+                                                            "${ex.targetSets}×${ex.targetReps}  ·  ${ex.loadType.name.replace("_", " ")}  ·  ${ex.restSeconds}S REST"
+                                                        }
+                                                        Text(
+                                                            text = "${ex.muscleGroup.uppercase()}  ·  $loadDesc",
+                                                            style = TrainingMonoStyles.microCaption,
+                                                            color = colors.secondaryText,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        if (ex.notes.isNotBlank()) {
+                                                            Text(
+                                                                text = ex.notes,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = colors.mutedText,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        if (exIdx > 0) {
+                                                            TrainingTactileIconButton(
+                                                                icon = Icons.Filled.ArrowUpward,
+                                                                contentDescription = "Move ${ex.name} up",
+                                                                containerColor = colors.background.copy(alpha = 0.35f),
+                                                                iconTint = colors.mutedText,
+                                                                pressedTint = colors.accent,
+                                                                buttonSize = 34.dp,
+                                                                iconSize = 16.dp,
+                                                                showBorder = false,
+                                                                onClick = {
+                                                                    val ids = day.exercises.map { it.id }.toMutableList()
+                                                                    val tmp = ids[exIdx - 1]
+                                                                    ids[exIdx - 1] = ids[exIdx]
+                                                                    ids[exIdx] = tmp
+                                                                    scope.launch { repository.reorderPlannedExercises(day.id, ids) }
+                                                                },
+                                                            )
+                                                        }
+                                                        TrainingTactileIconButton(
+                                                            icon = Icons.Filled.DeleteOutline,
+                                                            contentDescription = "Remove ${ex.name}",
+                                                            containerColor = colors.background.copy(alpha = 0.35f),
+                                                            iconTint = colors.mutedText,
+                                                            pressedTint = colors.warning,
+                                                            buttonSize = 34.dp,
+                                                            iconSize = 18.dp,
+                                                            showBorder = false,
+                                                            onClick = {
+                                                                scope.launch {
+                                                                    repository.removePlannedExercise(ex.id)
+                                                                    val res = snackbarHostState.showSnackbar(
+                                                                        message = "Removed ${ex.name}",
+                                                                        actionLabel = "UNDO",
+                                                                        duration = SnackbarDuration.Short,
+                                                                    )
+                                                                    if (res == SnackbarResult.ActionPerformed) {
+                                                                        repository.addPlannedExerciseToDay(
+                                                                            workoutDayId = day.id,
+                                                                            name = ex.name,
+                                                                            muscleGroup = ex.muscleGroup,
+                                                                            targetSets = ex.targetSets,
+                                                                            targetReps = ex.targetReps,
+                                                                            loadType = ex.loadType,
+                                                                            defaultWeight = ex.defaultWeight,
+                                                                            weightUnit = ex.weightUnit,
+                                                                            restSeconds = ex.restSeconds,
+                                                                            catalogExerciseId = ex.catalogExerciseId,
+                                                                        )
+                                                                    }
+                                                                }
+                                                            },
+                                                            modifier = Modifier.testTag("remove_exercise_${ex.id}"),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(4.dp))
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            TrainingSecondaryButton(
+                                                text = "BROWSE LIBRARY",
+                                                leadingIcon = Icons.Filled.Explore,
+                                                onClick = {
+                                                    onBrowseExercisesForDay(day.id, day.muscleGroups.firstOrNull())
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("browse_exercises_day_${day.dayOfWeek}"),
+                                            )
+                                            TrainingSecondaryButton(
+                                                text = "QUICK ADD",
+                                                leadingIcon = Icons.Filled.Add,
+                                                onClick = { addingExerciseToDay = day },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("add_exercise_day_${day.dayOfWeek}"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            EditorialDivider(modifier = Modifier.padding(horizontal = 20.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayUtilityChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val colors = TrainingTheme.colors
+    val reducedMotion = TrainingTheme.reducedMotion
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val borderColor by animateColorAsState(
+        targetValue = if (isPressed && enabled) colors.accent.copy(alpha = 0.7f) else colors.divider,
+        animationSpec = TrainingMotion.microTween(reducedMotion),
+        label = "utility_chip_border",
+    )
+    val contentTint by animateColorAsState(
+        targetValue = when {
+            !enabled -> colors.mutedText.copy(alpha = 0.4f)
+            isPressed -> colors.accent
+            else -> colors.primaryText
+        },
+        animationSpec = TrainingMotion.microTween(reducedMotion),
+        label = "utility_chip_tint",
+    )
+
+    Surface(
+        color = colors.elevatedSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .pressableScale(interactionSource, pressedScale = if (enabled) 0.92f else 1f)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            )
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentTint,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = label,
+                style = TrainingMonoStyles.microCaption,
+                color = contentTint,
+            )
+        }
+    }
+}

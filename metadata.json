@@ -1,0 +1,6 @@
+{
+  "name": "TRAINING",
+  "description": "Editorial athletic personal fitness dashboard for structured workout planning, execution, and performance tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
