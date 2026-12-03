@@ -107,6 +107,7 @@ class HomeViewModel(
             today = today,
             activePlan = raw.activePlan,
             allSessions = raw.allSessions,
+            weeklyOverrides = raw.weeklyOverrides,
         )
 
         val timeline = TrainingDashboardCalculators.buildWeeklyTimeline(
@@ -115,6 +116,7 @@ class HomeViewModel(
             selectedDate = ui.selectedDate,
             activePlan = raw.activePlan,
             allSessions = raw.allSessions,
+            weeklyOverrides = raw.weeklyOverrides,
         )
 
         val performance = TrainingDashboardCalculators.calculatePerformanceSnapshot(
@@ -122,6 +124,7 @@ class HomeViewModel(
             activePlan = raw.activePlan,
             allSessions = raw.allSessions,
             preferredUnit = raw.userProfile.preferredUnit,
+            weeklyOverrides = raw.weeklyOverrides,
         )
 
         val recent = TrainingDashboardCalculators.buildRecentActivity(

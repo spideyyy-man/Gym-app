@@ -14,6 +14,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,20 +29,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,72 +67,91 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.core.designsystem.AnatomicalBodyMap
 import com.example.core.designsystem.ConsistencyRadialGauge
+import com.example.core.designsystem.EditorialDivider
+import com.example.core.designsystem.EditorialScreenHeroBanner
 import com.example.core.designsystem.EditorialSectionHeader
 import com.example.core.designsystem.EditorialStatusTag
+import com.example.core.designsystem.KineticSlidingSegmentedBar
 import com.example.core.designsystem.TrainingMotion
+import com.example.core.designsystem.TrainingTactileIconButton
 import com.example.core.designsystem.pressableScale
+import com.example.core.designsystem.rememberAnimatedMetricFloat
 import com.example.core.time.ClockProvider
 import com.example.core.time.TrainingDate
-import com.example.data.local.ExerciseLoadType
 import com.example.data.local.SessionStatus
 import com.example.data.local.WeightUnit
 import com.example.data.repository.DashboardRawData
 import com.example.data.repository.TrainingRepository
+import com.example.domain.model.PresetMuscleGroup
+import com.example.domain.model.PresetMuscleSubgroup
 import com.example.domain.usecase.ExerciseOverloadItem
 import com.example.domain.usecase.HistoryStatusFilter
-import com.example.domain.usecase.MuscleDistributionItem
+import com.example.domain.usecase.MuscleProgressionReport
 import com.example.domain.usecase.OverloadStatus
+import com.example.domain.usecase.ProgressTimeRange
 import com.example.domain.usecase.ProgressiveOverloadAndHistoryCalculators
+import com.example.domain.usecase.StrengthChartPoint
 import com.example.domain.usecase.TrainingDashboardCalculators
 import com.example.ui.theme.TrainingMonoStyles
 import com.example.ui.theme.TrainingTheme
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private data class PersonalRecordShowcaseItem(
-    val exerciseName: String,
-    val detail: String,
-    val dateLabel: String,
-    val sessionId: Long,
-)
-
-private data class StrengthTrendPoint(
-    val dateShort: String,
-    val topWeightConverted: Double,
-    val reps: Int,
-)
+private enum class StrengthChartMetric(val label: String) {
+    LOGGED_WEIGHT("LOGGED WEIGHT"),
+    ESTIMATED_1RM("EST. 1RM (EPLEY)"),
+}
 
 /**
- * Clean, easy-to-understand Progress & Analytics Destination:
- * 1. Quick Weekly Sessions + Consistency snapshot (no confusing External Tonnage jargon).
- * 2. Progressive Overload tracker comparing latest vs. previous session per exercise.
- * 3. Exercise-specific Strength Progression curve linked directly to Overload rows.
- * 4. Personal Records showcase.
- * 5. Complete History with Week-wise analysis, Month-wise analysis, and Interactive Calendar date view.
+ * TRAINING 2.2 — Clean, High-Signal Progress & Analytics Experience.
+ *
+ * Streamlined to eliminate clutter and answer at a glance:
+ * "Am I getting stronger? Which lifts moved up? Which muscles need attention?"
+ *
+ * - Cinematic dark-plates hero banner with liquid sliding range selector (1W | 1M | 3M | 6M | ALL).
+ * - Unified Strength Snapshot Hero Card consolidating verdict, sessions, gains, and consistency gauge.
+ * - Clean, scannable Progressive Overload rows (top 5 by default + expandable reveal) preserving honest trade-offs.
+ * - Interactive Strength Progression Curve with liquid LOGGED WEIGHT vs. EST. 1RM switcher.
+ * - Animated Anatomical Muscle Balance bars + compact Neglected Muscle alert strip.
+ * - Personal Records showcase (top 5 + expand) and Complete History (Weekly, Monthly, Interactive Calendar).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProgressDestinationScreen(
     repository: TrainingRepository,
     clock: ClockProvider,
     metricFocus: String,
     onOpenSessionDetail: (Long) -> Unit,
+    onOpenProfile: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = TrainingTheme.colors
     val reducedMotion = TrainingTheme.reducedMotion
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val rawData by repository.dashboardDataFlow.collectAsStateWithLifecycle(initialValue = null)
 
     val today = remember(clock) { clock.today() }
+    var selectedRange by rememberSaveable { mutableStateOf(ProgressTimeRange.ALL_TIME) }
     var selectedChartExercise by rememberSaveable { mutableStateOf<String?>(null) }
+    var chartMetric by rememberSaveable { mutableStateOf(StrengthChartMetric.LOGGED_WEIGHT) }
     var historyMode by rememberSaveable { mutableStateOf(HistoryViewMode.WEEKLY) }
     var historyStatusFilter by rememberSaveable { mutableStateOf(HistoryStatusFilter.ALL) }
     var calendarMonthIso by rememberSaveable { mutableStateOf(today.firstOfMonth().toIsoString()) }
     var calendarSelectedDateIso by rememberSaveable { mutableStateOf(today.toIsoString()) }
+
+    var showAllOverload by rememberSaveable { mutableStateOf(false) }
+    var showAllMuscles by rememberSaveable { mutableStateOf(false) }
+    var showAllPrs by rememberSaveable { mutableStateOf(false) }
 
     val displayedCalendarMonth = remember(calendarMonthIso) {
         TrainingDate.fromIsoStringOrNull(calendarMonthIso) ?: today.firstOfMonth()
@@ -135,44 +163,65 @@ fun ProgressDestinationScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
             .testTag("progress_destination_screen"),
         contentAlignment = Alignment.TopCenter,
     ) {
         val data: DashboardRawData = rawData ?: return@Box
         val preferredUnit = data.userProfile.preferredUnit
 
+        val scopedSessions = remember(data.allSessions, selectedRange, today) {
+            ProgressiveOverloadAndHistoryCalculators.filterSessionsByTimeRange(
+                allSessions = data.allSessions,
+                range = selectedRange,
+                today = today,
+            )
+        }
+        val completedInRange = remember(scopedSessions) {
+            scopedSessions.filter { it.status == SessionStatus.COMPLETED }
+        }
         val perf = remember(data) {
             TrainingDashboardCalculators.calculatePerformanceSnapshot(
                 today = today,
                 activePlan = data.activePlan,
                 allSessions = data.allSessions,
                 preferredUnit = preferredUnit,
+                weeklyOverrides = data.weeklyOverrides,
             )
         }
-        val completedSessions = remember(data.allSessions) {
-            data.allSessions.filter { it.status == SessionStatus.COMPLETED }
-        }
-        val frequencySummary = remember(data.allSessions, today) {
+        val frequencySummary = remember(scopedSessions, today) {
             ProgressiveOverloadAndHistoryCalculators.calculateTrainingFrequency(
-                allSessions = data.allSessions,
+                allSessions = scopedSessions,
                 today = today,
             )
         }
-        val muscleDistribution = remember(data.allSessions) {
-            ProgressiveOverloadAndHistoryCalculators.calculateMuscleGroupDistribution(
+        val muscleReport = remember(data.allSessions, selectedRange, today) {
+            ProgressiveOverloadAndHistoryCalculators.calculateMuscleGroupProgression(
                 allSessions = data.allSessions,
+                range = selectedRange,
+                today = today,
             )
         }
-        val overloadSummary = remember(data.allSessions, preferredUnit) {
+        val overloadSummary = remember(scopedSessions, preferredUnit) {
             ProgressiveOverloadAndHistoryCalculators.calculateProgressiveOverload(
-                allSessions = data.allSessions,
+                allSessions = scopedSessions,
                 preferredUnit = preferredUnit,
             )
         }
-        val filteredHistorySessions = remember(data.allSessions, historyStatusFilter) {
+        val strengthSeriesByExercise = remember(scopedSessions, preferredUnit) {
+            ProgressiveOverloadAndHistoryCalculators.buildStrengthProgressionSeries(
+                allSessions = scopedSessions,
+                preferredUnit = preferredUnit,
+            )
+        }
+        val personalRecords = remember(scopedSessions, preferredUnit) {
+            ProgressiveOverloadAndHistoryCalculators.calculatePersonalRecordsWithComparison(
+                allSessions = scopedSessions,
+                preferredUnit = preferredUnit,
+            )
+        }
+        val filteredHistorySessions = remember(scopedSessions, historyStatusFilter) {
             ProgressiveOverloadAndHistoryCalculators.filterSessionsByStatus(
-                allSessions = data.allSessions,
+                allSessions = scopedSessions,
                 filter = historyStatusFilter,
             )
         }
@@ -188,293 +237,486 @@ fun ProgressDestinationScreen(
             )
         }
 
-        // Exercise-specific strength progression series from real completed Room sessions
-        val strengthSeriesByExercise = remember(completedSessions, preferredUnit) {
-            val map = linkedMapOf<String, MutableList<StrengthTrendPoint>>()
-            completedSessions
-                .sortedBy { it.completedAtMillis ?: it.startedAtMillis }
-                .forEach { session ->
-                    session.exerciseSnapshots.forEach { ex ->
-                        val topLoadedSet = ex.completedSets
-                            .filter { it.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && (it.weight ?: 0.0) > 0.0 }
-                            .maxByOrNull {
-                                ProgressiveOverloadAndHistoryCalculators.convertWeight(it.weight ?: 0.0, it.weightUnit, preferredUnit)
-                            }
-                        if (topLoadedSet != null && topLoadedSet.weight != null) {
-                            val list = map.getOrPut(ex.exerciseName) { mutableListOf() }
-                            list.add(
-                                StrengthTrendPoint(
-                                    dateShort = "${session.scheduledDate.shortMonthLabel()} ${session.scheduledDate.dayOfMonth}",
-                                    topWeightConverted = ProgressiveOverloadAndHistoryCalculators.convertWeight(
-                                        topLoadedSet.weight,
-                                        topLoadedSet.weightUnit,
-                                        preferredUnit,
-                                    ),
-                                    reps = topLoadedSet.reps,
-                                ),
-                            )
-                        }
-                    }
-                }
-            map.entries
-                .sortedWith(compareByDescending<Map.Entry<String, MutableList<StrengthTrendPoint>>> { it.value.size }.thenBy { it.key })
-                .associate { it.key to it.value.toList() }
-        }
-
         val activeChartExerciseName = remember(selectedChartExercise, strengthSeriesByExercise) {
             selectedChartExercise?.takeIf { it in strengthSeriesByExercise }
                 ?: strengthSeriesByExercise.keys.firstOrNull()
         }
         val activeChartPoints = activeChartExerciseName?.let { strengthSeriesByExercise[it] }.orEmpty()
 
-        val personalRecords = remember(completedSessions) {
-            completedSessions
-                .sortedByDescending { it.completedAtMillis ?: it.startedAtMillis }
-                .flatMap { session ->
-                    session.exerciseSnapshots.flatMap { ex ->
-                        ex.completedSets
-                            .filter { it.isPersonalRecord }
-                            .map { set ->
-                                val detail = if (set.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && set.weight != null) {
-                                    "${formatWeightTrimmed(set.weight)} ${set.weightUnit.label} × ${set.reps}"
-                                } else {
-                                    "BW × ${set.reps}"
-                                }
-                                PersonalRecordShowcaseItem(
-                                    exerciseName = ex.exerciseName,
-                                    detail = detail,
-                                    dateLabel = session.scheduledDate.fullEditorialDate(),
-                                    sessionId = session.id,
-                                )
-                            }
-                    }
+        val focusTitle = when (metricFocus) {
+            "volume", "overload" -> "PROGRESSIVE OVERLOAD"
+            "sessions" -> "WEEKLY OUTPUT"
+            "consistency" -> "CONSISTENCY"
+            "history" -> "WORKOUT HISTORY"
+            else -> "STRENGTH & PROGRESS"
+        }
+
+        val verdictHeadline = when {
+            completedInRange.isEmpty() -> "READY FOR YOUR FIRST LOG"
+            overloadSummary.progressedCount > 0 ->
+                "${overloadSummary.progressedCount} LIFT${if (overloadSummary.progressedCount == 1) "" else "S"} PROGRESSED"
+            overloadSummary.heavierLowerRepsCount > 0 ->
+                "HEAVIER LOAD · FEWER REPS"
+            overloadSummary.steadyCount > 0 ->
+                "STRENGTH HOLDING STEADY"
+            overloadSummary.deloadCount > 0 ->
+                "LIGHTER THAN PRIOR SESSION"
+            else -> "BASELINE ESTABLISHED"
+        }
+        val verdictSubtitle = when {
+            completedInRange.isEmpty() ->
+                "Finish a workout in Log to track weight, rep, and muscle progression automatically."
+            overloadSummary.progressedCount > 0 && overloadSummary.heavierLowerRepsCount > 0 ->
+                "${overloadSummary.progressedCount} clean gains · ${overloadSummary.heavierLowerRepsCount} heavier at fewer reps."
+            overloadSummary.progressedCount > 0 ->
+                "Verified gains across ${completedInRange.size} completed session${if (completedInRange.size == 1) "" else "s"} (${preferredUnit.label})."
+            overloadSummary.heavierLowerRepsCount > 0 ->
+                "Weight rose while reps dipped — match prior reps to confirm full overload."
+            overloadSummary.baselineCount == overloadSummary.items.size ->
+                "Repeat these lifts next session to unlock side-by-side overload comparison."
+            else ->
+                "${completedInRange.size} session${if (completedInRange.size == 1) "" else "s"} analyzed in ${selectedRange.shortLabel}."
+        }
+
+        val animatedSessionsThisWeek = rememberAnimatedMetricFloat(
+            targetValue = perf.completedSessionsThisWeek.toFloat(),
+            key = "prog_sessions_${selectedRange.name}",
+        ).roundToInt()
+        val animatedProgressed = rememberAnimatedMetricFloat(
+            targetValue = overloadSummary.progressedCount.toFloat(),
+            key = "prog_gained_${selectedRange.name}",
+        ).roundToInt()
+
+        val historySectionIndex = if (personalRecords.isNotEmpty()) 7 else 6
+        val activeJumpSection by remember(historySectionIndex) {
+            derivedStateOf {
+                val firstVisible = listState.firstVisibleItemIndex
+                when {
+                    firstVisible >= historySectionIndex -> "history"
+                    firstVisible >= 5 -> "muscles"
+                    firstVisible >= 4 -> "curve"
+                    firstVisible >= 3 -> "overload"
+                    else -> "overview"
                 }
-                .distinctBy { it.exerciseName }
-                .take(6)
+            }
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .widthIn(max = 840.dp)
                 .fillMaxSize()
                 .testTag("progress_list"),
-            contentPadding = PaddingValues(top = 20.dp, bottom = 36.dp),
+            contentPadding = PaddingValues(top = 16.dp, bottom = 36.dp),
         ) {
-            // 1. Clean Masthead
+            // 1. Cinematic Dark Plates Hero Banner + Liquid Sliding Time-Range Bar
             item(key = "progress_header") {
-                Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    EditorialSectionHeader(eyebrow = "PROGRESS & ANALYTICS")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = when (metricFocus) {
-                            "volume", "overload" -> "PROGRESSIVE OVERLOAD"
-                            "sessions" -> "WEEKLY OUTPUT"
-                            "consistency" -> "TRAINING CONSISTENCY"
-                            "history" -> "WORKOUT HISTORY"
-                            else -> "STRENGTH & PROGRESS"
-                        },
-                        style = MaterialTheme.typography.displayMedium,
-                        color = colors.primaryText,
-                        modifier = Modifier.testTag("progress_focus_headline"),
+                EditorialScreenHeroBanner(
+                    imageRes = R.drawable.img_auth_signup_pulse_1796211062661,
+                    eyebrow = "PROGRESS & ANALYTICS",
+                    title = focusTitle,
+                    subtitle = "${completedInRange.size} completed session${if (completedInRange.size == 1) "" else "s"} · Unit ${preferredUnit.label}",
+                    titleTestTag = "progress_focus_headline",
+                    minHeight = 136.dp,
+                    trailingActions = {
+                        TrainingTactileIconButton(
+                            icon = Icons.Filled.Person,
+                            contentDescription = "Open profile",
+                            onClick = onOpenProfile,
+                            modifier = Modifier.testTag("progress_profile_button"),
+                        )
+                    },
+                    bottomSlot = {
+                        KineticSlidingSegmentedBar(
+                            options = ProgressTimeRange.entries,
+                            selectedOption = selectedRange,
+                            labelOf = { it.shortLabel },
+                            testTagOf = { "progress_range_${it.name.lowercase()}" },
+                            onSelect = { selectedRange = it },
+                            height = 40.dp,
+                        )
+                    },
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+            }
+
+            // 1b. Quick Section Jump Strip (instant smooth jump to any analytics section)
+            item(key = "progress_quick_jump_strip") {
+                Spacer(modifier = Modifier.height(10.dp))
+                val jumpTargets = remember(historySectionIndex) {
+                    listOf(
+                        Triple("overview", "OVERVIEW", 0),
+                        Triple("overload", "OVERLOAD", 3),
+                        Triple("curve", "CURVE", 4),
+                        Triple("muscles", "MUSCLES", 5),
+                        Triple("history", "HISTORY", historySectionIndex),
                     )
                 }
-            }
-
-            // 2. Simple Glanceable Weekly Snapshot (Sessions + Consistency)
-            item(key = "progress_weekly_duo") {
-                Spacer(modifier = Modifier.height(18.dp))
                 Row(
                     modifier = Modifier
-                        .padding(horizontal = 20.dp)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(colors.secondarySurface)
-                            .border(
-                                width = 1.dp,
-                                color = if (metricFocus == "sessions") colors.accent.copy(alpha = 0.6f) else colors.divider,
-                                shape = RoundedCornerShape(20.dp),
-                            )
-                            .padding(18.dp),
-                    ) {
-                        Text(
-                            text = "THIS WEEK",
-                            style = TrainingMonoStyles.microCaption,
-                            color = colors.secondaryText,
+                    jumpTargets.forEach { (id, label, targetIndex) ->
+                        val isActive = activeJumpSection == id
+                        val jumpInteraction = remember { MutableInteractionSource() }
+                        val chipBg by animateColorAsState(
+                            targetValue = if (isActive) colors.accentSubtle else colors.secondarySurface,
+                            animationSpec = TrainingMotion.microTween(reducedMotion),
+                            label = "jump_bg_$id",
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "${perf.completedSessionsThisWeek}",
-                            style = MaterialTheme.typography.displayMedium,
-                            color = colors.primaryText,
+                        val chipBorder by animateColorAsState(
+                            targetValue = if (isActive) colors.accent.copy(alpha = 0.65f) else colors.divider,
+                            animationSpec = TrainingMotion.microTween(reducedMotion),
+                            label = "jump_border_$id",
                         )
-                        val avgLabel = if (frequencySummary.totalCompletedSessions > 0) {
-                            String.format(Locale.US, "avg %.1f/wk · %d total", frequencySummary.avgSessionsPerActiveWeek, completedSessions.size)
-                        } else {
-                            "workouts · 0 total"
-                        }
-                        Text(
-                            text = avgLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.mutedText,
+                        val chipText by animateColorAsState(
+                            targetValue = if (isActive) colors.accent else colors.secondaryText,
+                            animationSpec = TrainingMotion.microTween(reducedMotion),
+                            label = "jump_text_$id",
                         )
-                    }
-
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(colors.secondarySurface)
-                            .border(
-                                width = 1.dp,
-                                color = if (metricFocus == "consistency") colors.accent.copy(alpha = 0.6f) else colors.divider,
-                                shape = RoundedCornerShape(20.dp),
-                            )
-                            .padding(18.dp),
-                    ) {
-                        Text(
-                            text = "CONSISTENCY",
-                            style = TrainingMonoStyles.microCaption,
-                            color = colors.secondaryText,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        ConsistencyRadialGauge(
-                            fraction = perf.consistencyPercent?.div(100f),
-                            size = 76.dp,
+                        Surface(
+                            color = chipBg,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, chipBorder),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .pressableScale(jumpInteraction, pressedScale = 0.93f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    interactionSource = jumpInteraction,
+                                    indication = LocalIndication.current,
+                                    role = Role.Tab,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        scope.launch {
+                                            if (reducedMotion) {
+                                                listState.scrollToItem(targetIndex)
+                                            } else {
+                                                listState.animateScrollToItem(targetIndex)
+                                            }
+                                        }
+                                    },
+                                )
+                                .testTag("progress_jump_$id"),
                         ) {
-                            Text(
-                                text = perf.consistencyPercent?.let { "$it%" } ?: "—",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = colors.primaryText,
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = chipText,
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 3. PROGRESSIVE OVERLOAD HERO & PER-EXERCISE BREAKDOWN
-            item(key = "progress_overload_section") {
-                Spacer(modifier = Modifier.height(26.dp))
-                Column(
+            // 2. Unified Strength Snapshot Card (Verdict + 3 Clean KPIs in one uncluttered card)
+            item(key = "progress_verdict_hero") {
+                Spacer(modifier = Modifier.height(14.dp))
+                val accentBorder = when {
+                    overloadSummary.progressedCount > 0 -> colors.accent.copy(alpha = 0.50f)
+                    overloadSummary.heavierLowerRepsCount > 0 -> colors.warning.copy(alpha = 0.50f)
+                    else -> colors.divider
+                }
+                Surface(
+                    color = colors.secondarySurface,
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, accentBorder),
                     modifier = Modifier
                         .padding(horizontal = 20.dp)
-                        .testTag("progress_overload_section"),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .fillMaxWidth()
+                        .testTag("progress_verdict_card"),
                 ) {
-                    EditorialSectionHeader(eyebrow = "PROGRESSIVE OVERLOAD")
-
-                    // Plain-language summary banner
-                    Surface(
-                        color = colors.secondarySurface,
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (overloadSummary.progressedCount > 0) colors.accent.copy(alpha = 0.55f) else colors.divider,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.TrendingUp,
-                                        contentDescription = null,
-                                        tint = colors.accent,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                    Text(
-                                        text = "SESSION-OVER-SESSION GAINS",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colors.primaryText,
-                                    )
-                                }
+                                Text(
+                                    text = "STRENGTH VERDICT · ${selectedRange.shortLabel}",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.accent,
+                                )
                                 EditorialStatusTag(
                                     label = preferredUnit.label,
                                     containerColor = colors.elevatedSurface,
                                     contentColor = colors.accent,
                                 )
                             }
+                            Text(
+                                text = verdictHeadline,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.primaryText,
+                            )
+                            Text(
+                                text = verdictSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
 
-                            if (overloadSummary.items.isEmpty()) {
+                        EditorialDivider()
+
+                        // 3-Column Scannable KPI Bar
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(
-                                    text = "Complete your first workout to start tracking progressive overload. Each time you repeat an exercise, we compare your latest best set against your previous session automatically.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.secondaryText,
-                                    modifier = Modifier.testTag("progress_overload_empty"),
+                                    text = "THIS WEEK",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.mutedText,
                                 )
-                            } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                Text(
+                                    text = "$animatedSessionsThisWeek",
+                                    style = MaterialTheme.typography.displaySmall,
+                                    color = colors.primaryText,
+                                )
+                                val avgText = if (frequencySummary.totalCompletedSessions > 0) {
+                                    String.format(Locale.US, "avg %.1f/wk", frequencySummary.avgSessionsPerActiveWeek)
+                                } else {
+                                    "${completedInRange.size} in ${selectedRange.shortLabel}"
+                                }
+                                Text(
+                                    text = avgText,
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.secondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(52.dp)
+                                    .background(colors.divider),
+                            )
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "PROGRESSED",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.mutedText,
+                                )
+                                Text(
+                                    text = "$animatedProgressed",
+                                    style = MaterialTheme.typography.displaySmall,
+                                    color = if (overloadSummary.progressedCount > 0) colors.accent else colors.primaryText,
+                                )
+                                Text(
+                                    text = when {
+                                        overloadSummary.heavierLowerRepsCount > 0 ->
+                                            "${overloadSummary.heavierLowerRepsCount} heavier/low"
+                                        overloadSummary.items.isNotEmpty() ->
+                                            "of ${overloadSummary.items.size} lifts"
+                                        else -> "no lifts yet"
+                                    },
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = if (overloadSummary.heavierLowerRepsCount > 0) colors.warning else colors.secondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(52.dp)
+                                    .background(colors.divider),
+                            )
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "CONSISTENCY",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.mutedText,
+                                )
+                                ConsistencyRadialGauge(
+                                    fraction = perf.consistencyPercent?.div(100f),
+                                    size = 56.dp,
                                 ) {
-                                    OverloadSummaryCounter(
-                                        label = "PROGRESSED",
-                                        value = overloadSummary.progressedCount,
-                                        valueColor = colors.accent,
-                                    )
-                                    OverloadSummaryCounter(
-                                        label = "STEADY",
-                                        value = overloadSummary.steadyCount,
-                                        valueColor = colors.primaryText,
-                                    )
-                                    OverloadSummaryCounter(
-                                        label = "LIGHTER",
-                                        value = overloadSummary.deloadCount,
-                                        valueColor = colors.warning,
-                                    )
-                                    OverloadSummaryCounter(
-                                        label = "FIRST LOG",
-                                        value = overloadSummary.baselineCount,
-                                        valueColor = colors.secondaryText,
+                                    Text(
+                                        text = perf.consistencyPercent?.let { "$it%" } ?: "—",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.primaryText,
                                     )
                                 }
                             }
                         }
                     }
+                }
+            }
 
-                    // Top exercise overload comparison cards
-                    overloadSummary.items.take(8).forEach { item ->
-                        ProgressiveOverloadExerciseRow(
-                            item = item,
-                            isSelectedForChart = item.exerciseName == activeChartExerciseName,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (item.exerciseName in strengthSeriesByExercise) {
-                                    selectedChartExercise = item.exerciseName
-                                } else {
-                                    onOpenSessionDetail(item.latestSessionId)
-                                }
-                            },
-                        )
+            // 3. PROGRESSIVE OVERLOAD — CLEAN, SCANNABLE LIFT COMPARISONS
+            item(key = "progress_overload_section") {
+                Spacer(modifier = Modifier.height(24.dp))
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp)
+                        .testTag("progress_overload_section"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        EditorialSectionHeader(eyebrow = "PROGRESSIVE OVERLOAD")
+                        if (overloadSummary.items.isNotEmpty()) {
+                            Text(
+                                text = "TAP LIFT TO CHART",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.mutedText,
+                            )
+                        }
+                    }
+
+                    if (overloadSummary.items.isEmpty()) {
+                        Surface(
+                            color = colors.secondarySurface,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, colors.divider),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .padding(16.dp)
+                                    .testTag("progress_overload_empty"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Text(
+                                    text = "Complete 2 sessions of the same lift to automatically measure real weight and rep progression.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.secondaryText,
+                                )
+                            }
+                        }
+                    } else {
+                        // Clean single-row status summary strip
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OverloadPillMetric(
+                                label = "PROGRESSED",
+                                count = overloadSummary.progressedCount,
+                                tint = colors.accent,
+                                container = colors.accentSubtle,
+                            )
+                            if (overloadSummary.heavierLowerRepsCount > 0) {
+                                OverloadPillMetric(
+                                    label = "HEAVIER · LOW REPS",
+                                    count = overloadSummary.heavierLowerRepsCount,
+                                    tint = colors.warning,
+                                    container = colors.warningSubtle,
+                                )
+                            }
+                            if (overloadSummary.steadyCount > 0) {
+                                OverloadPillMetric(
+                                    label = "STEADY",
+                                    count = overloadSummary.steadyCount,
+                                    tint = colors.primaryText,
+                                    container = colors.elevatedSurface,
+                                )
+                            }
+                            if (overloadSummary.deloadCount > 0) {
+                                OverloadPillMetric(
+                                    label = "LIGHTER",
+                                    count = overloadSummary.deloadCount,
+                                    tint = colors.destructive,
+                                    container = colors.warningSubtle,
+                                )
+                            }
+                            if (overloadSummary.baselineCount > 0) {
+                                OverloadPillMetric(
+                                    label = "BASELINE",
+                                    count = overloadSummary.baselineCount,
+                                    tint = colors.secondaryText,
+                                    container = colors.elevatedSurface,
+                                )
+                            }
+                        }
+
+                        val visibleOverloadItems = if (showAllOverload) {
+                            overloadSummary.items
+                        } else {
+                            overloadSummary.items.take(5)
+                        }
+
+                        visibleOverloadItems.forEach { item ->
+                            ProgressiveOverloadExerciseRow(
+                                item = item,
+                                isSelectedForChart = item.exerciseName == activeChartExerciseName,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (item.exerciseName in strengthSeriesByExercise) {
+                                        selectedChartExercise = item.exerciseName
+                                    } else {
+                                        onOpenSessionDetail(item.latestSessionId)
+                                    }
+                                },
+                            )
+                        }
+
+                        if (overloadSummary.items.size > 5) {
+                            CleanExpandToggleRow(
+                                expanded = showAllOverload,
+                                expandLabel = "SHOW ALL ${overloadSummary.items.size} LIFTS",
+                                collapseLabel = "SHOW TOP 5",
+                                onToggle = { showAllOverload = !showAllOverload },
+                            )
+                        }
                     }
                 }
             }
 
-            // 4. EXERCISE-SPECIFIC STRENGTH PROGRESSION CHART
+            // 4. STRENGTH PROGRESSION CURVE (LOGGED WEIGHT vs. EST. 1RM)
             item(key = "progress_strength_chart") {
                 Spacer(modifier = Modifier.height(26.dp))
                 Column(
                     modifier = Modifier
                         .padding(horizontal = 20.dp)
                         .testTag("progress_strength_chart_section"),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    EditorialSectionHeader(eyebrow = "LIFT TREND CURVE")
+                    EditorialSectionHeader(eyebrow = "STRENGTH CURVE")
 
                     if (strengthSeriesByExercise.isEmpty()) {
                         Surface(
@@ -484,10 +726,10 @@ fun ProgressDestinationScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "Log weighted sets in 2 or more workouts to see your strength curve grow over time.",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "Log weighted sets in 2 or more completed workouts to plot your logged weight and estimated 1RM curve.",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = colors.secondaryText,
-                                modifier = Modifier.padding(18.dp),
+                                modifier = Modifier.padding(16.dp),
                             )
                         }
                     } else {
@@ -520,8 +762,8 @@ fun ProgressDestinationScreen(
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, chipBorder),
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .pressableScale(chipInteraction, pressedScale = 0.92f)
+                                        .defaultMinSize(minHeight = 42.dp)
+                                        .pressableScale(chipInteraction, pressedScale = 0.93f)
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable(
                                             interactionSource = chipInteraction,
@@ -536,50 +778,74 @@ fun ProgressDestinationScreen(
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                                     ) {
                                         Text(
                                             text = exName.uppercase(),
                                             style = TrainingMonoStyles.microCaption,
                                             color = chipText,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         )
                                     }
                                 }
                             }
                         }
 
+                        // Liquid sliding switcher for LOGGED WEIGHT vs. EST. 1RM
+                        KineticSlidingSegmentedBar(
+                            options = StrengthChartMetric.entries,
+                            selectedOption = chartMetric,
+                            labelOf = { it.label },
+                            testTagOf = {
+                                if (it == StrengthChartMetric.LOGGED_WEIGHT) "chart_metric_logged" else "chart_metric_e1rm"
+                            },
+                            onSelect = { chartMetric = it },
+                            height = 42.dp,
+                        )
+
                         StrengthProgressionChartCard(
                             exerciseName = activeChartExerciseName.orEmpty(),
                             points = activeChartPoints,
                             unit = preferredUnit,
+                            metric = chartMetric,
                         )
                     }
                 }
             }
 
-            // 4B. ANATOMICAL MUSCLE-GROUP TRAINING DISTRIBUTION
+            // 5. ANATOMICAL MUSCLE BALANCE + NEGLECTED MUSCLES
             item(key = "progress_muscle_distribution") {
                 Spacer(modifier = Modifier.height(26.dp))
                 Column(
                     modifier = Modifier
                         .padding(horizontal = 20.dp)
                         .testTag("progress_muscle_distribution_section"),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    EditorialSectionHeader(eyebrow = "MUSCLE-GROUP DISTRIBUTION")
-                    MuscleGroupDistributionCard(items = muscleDistribution)
+                    EditorialSectionHeader(eyebrow = "MUSCLE BALANCE")
+                    MuscleGroupProgressionCard(
+                        report = muscleReport,
+                        showAll = showAllMuscles,
+                        onToggleShowAll = { showAllMuscles = !showAllMuscles },
+                    )
                 }
             }
 
-            // 5. Personal Records Showcase
+            // 6. PERSONAL RECORDS (TOP 5 CLEAN CARDS + EXPAND)
             if (personalRecords.isNotEmpty()) {
                 item(key = "progress_pr_showcase") {
                     Spacer(modifier = Modifier.height(26.dp))
-                    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .testTag("progress_pr_section"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         EditorialSectionHeader(eyebrow = "PERSONAL RECORDS (${personalRecords.size})")
-                        Spacer(modifier = Modifier.height(12.dp))
+
+                        val visiblePrs = if (showAllPrs) personalRecords else personalRecords.take(5)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            personalRecords.forEach { pr ->
+                            visiblePrs.forEach { pr ->
                                 val prInteraction = remember { MutableInteractionSource() }
                                 val isPrPressed by prInteraction.collectIsPressedAsState()
                                 val prBorder by animateColorAsState(
@@ -592,10 +858,10 @@ fun ProgressDestinationScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .pressableScale(prInteraction, pressedScale = 0.975f)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .pressableScale(prInteraction, pressedScale = 0.98f)
+                                        .clip(RoundedCornerShape(16.dp))
                                         .background(colors.secondarySurface)
-                                        .border(1.dp, prBorder, RoundedCornerShape(14.dp))
+                                        .border(1.dp, prBorder, RoundedCornerShape(16.dp))
                                         .clickable(
                                             interactionSource = prInteraction,
                                             indication = LocalIndication.current,
@@ -604,49 +870,87 @@ fun ProgressDestinationScreen(
                                                 onOpenSessionDetail(pr.sessionId)
                                             },
                                         )
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                        .testTag("pr_row_${pr.exerciseName.lowercase().replace(" ", "_")}"),
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.EmojiEvents,
-                                            contentDescription = null,
-                                            tint = colors.accent,
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.accentSubtle),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.EmojiEvents,
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                         Spacer(modifier = Modifier.width(12.dp))
-                                        Column {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 text = pr.exerciseName.uppercase(),
-                                                style = MaterialTheme.typography.titleMedium,
+                                                style = MaterialTheme.typography.titleSmall,
                                                 color = colors.primaryText,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            val metaText = if (pr.previousRecordDisplay != null) {
+                                                "${pr.dateLabel} · prev ${pr.previousRecordDisplay}"
+                                            } else {
+                                                pr.dateLabel
+                                            }
                                             Text(
-                                                text = pr.dateLabel,
+                                                text = metaText,
                                                 style = TrainingMonoStyles.microCaption,
                                                 color = colors.mutedText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = pr.detail,
-                                        style = TrainingMonoStyles.telemetryLarge,
-                                        color = colors.accent,
-                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            text = pr.bestDisplay,
+                                            style = TrainingMonoStyles.telemetryLarge,
+                                            color = colors.accent,
+                                        )
+                                        if (pr.improvementLabel != null) {
+                                            EditorialStatusTag(
+                                                label = pr.improvementLabel,
+                                                containerColor = colors.accentSubtle,
+                                                contentColor = colors.accent,
+                                            )
+                                        }
+                                    }
                                 }
                             }
+                        }
+
+                        if (personalRecords.size > 5) {
+                            CleanExpandToggleRow(
+                                expanded = showAllPrs,
+                                expandLabel = "VIEW ALL ${personalRecords.size} RECORDS",
+                                collapseLabel = "SHOW TOP 5",
+                                onToggle = { showAllPrs = !showAllPrs },
+                            )
                         }
                     }
                 }
             }
 
-            // 6. COMPLETE HISTORY — WEEK-WISE, MONTH-WISE & INTERACTIVE CALENDAR
+            // 7. COMPLETE HISTORY — WEEKLY, MONTHLY & INTERACTIVE CALENDAR
             item(key = "progress_history_header") {
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(26.dp))
                 Column(
                     modifier = Modifier
                         .padding(horizontal = 20.dp)
@@ -658,7 +962,6 @@ fun ProgressDestinationScreen(
                         selectedMode = historyMode,
                         onSelectMode = { historyMode = it },
                     )
-                    // Status filter chips: ALL | COMPLETED | INCOMPLETE
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -715,7 +1018,7 @@ fun ProgressDestinationScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
             }
 
             when (historyMode) {
@@ -724,8 +1027,8 @@ fun ProgressDestinationScreen(
                         item(key = "history_weekly_empty") {
                             HistoryEmptyCard(
                                 message = when (historyStatusFilter) {
-                                    HistoryStatusFilter.INCOMPLETE -> "No incomplete or cancelled sessions recorded."
-                                    else -> "No matching workouts yet. Once you finish a session, your week-by-week breakdown will appear here."
+                                    HistoryStatusFilter.INCOMPLETE -> "No incomplete or cancelled sessions in ${selectedRange.shortLabel}."
+                                    else -> "No matching workouts in ${selectedRange.shortLabel}. Finish a session to see your weekly breakdown."
                                 },
                                 modifier = Modifier.padding(horizontal = 20.dp),
                             )
@@ -733,7 +1036,7 @@ fun ProgressDestinationScreen(
                     } else {
                         itemsIndexed(
                             items = weeklyGroups,
-                            key = { _, grp -> "week_${historyStatusFilter.name}_${grp.weekStart.toIsoString()}" },
+                            key = { _, grp -> "week_${selectedRange.name}_${historyStatusFilter.name}_${grp.weekStart.toIsoString()}" },
                         ) { index, group ->
                             WeeklyHistoryGroupCard(
                                 group = group,
@@ -750,8 +1053,8 @@ fun ProgressDestinationScreen(
                         item(key = "history_monthly_empty") {
                             HistoryEmptyCard(
                                 message = when (historyStatusFilter) {
-                                    HistoryStatusFilter.INCOMPLETE -> "No incomplete or cancelled sessions recorded."
-                                    else -> "No matching monthly history yet. Finish workouts to see your month-by-month totals and session logs."
+                                    HistoryStatusFilter.INCOMPLETE -> "No incomplete or cancelled sessions in ${selectedRange.shortLabel}."
+                                    else -> "No matching monthly history in ${selectedRange.shortLabel}."
                                 },
                                 modifier = Modifier.padding(horizontal = 20.dp),
                             )
@@ -759,7 +1062,7 @@ fun ProgressDestinationScreen(
                     } else {
                         itemsIndexed(
                             items = monthlyGroups,
-                            key = { _, grp -> "month_${historyStatusFilter.name}_${grp.year}_${grp.month}" },
+                            key = { _, grp -> "month_${selectedRange.name}_${historyStatusFilter.name}_${grp.year}_${grp.month}" },
                         ) { index, group ->
                             MonthlyHistoryGroupCard(
                                 group = group,
@@ -799,20 +1102,76 @@ fun ProgressDestinationScreen(
 }
 
 @Composable
-private fun OverloadSummaryCounter(
+private fun OverloadPillMetric(
     label: String,
-    value: Int,
-    valueColor: Color,
+    count: Int,
+    tint: Color,
+    container: Color,
+) {
+    Surface(
+        color = container,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.30f)),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = count.toString(),
+                style = TrainingMonoStyles.microCaption,
+                color = tint,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = label,
+                style = TrainingMonoStyles.microCaption,
+                color = tint.copy(alpha = 0.88f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CleanExpandToggleRow(
+    expanded: Boolean,
+    expandLabel: String,
+    collapseLabel: String,
+    onToggle: () -> Unit,
 ) {
     val colors = TrainingTheme.colors
-    Column {
-        Text(text = label, style = TrainingMonoStyles.microCaption, color = colors.mutedText)
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = value.toString(),
-            style = MaterialTheme.typography.headlineMedium,
-            color = valueColor,
-        )
+    Surface(
+        color = colors.secondarySurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colors.divider),
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onToggle),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (expanded) collapseLabel else expandLabel,
+                style = TrainingMonoStyles.microCaption,
+                color = colors.accent,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -827,15 +1186,17 @@ private fun ProgressiveOverloadExerciseRow(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val (tagBg, tagColor) = when (item.status) {
-        OverloadStatus.PROGRESSED -> colors.accentSubtle to colors.accent
-        OverloadStatus.STEADY -> colors.elevatedSurface to colors.primaryText
-        OverloadStatus.DELOAD -> colors.warningSubtle to colors.warning
-        OverloadStatus.BASELINE -> colors.elevatedSurface to colors.secondaryText
+    val (tagBg, tagColor, badgeText) = when (item.status) {
+        OverloadStatus.PROGRESSED -> Triple(colors.accentSubtle, colors.accent, "${item.deltaLabel} ↑")
+        OverloadStatus.HEAVIER_LOWER_REPS -> Triple(colors.warningSubtle, colors.warning, "HEAVIER · LOW REPS")
+        OverloadStatus.STEADY -> Triple(colors.elevatedSurface, colors.primaryText, item.deltaLabel)
+        OverloadStatus.DELOAD -> Triple(colors.warningSubtle, colors.destructive, item.deltaLabel)
+        OverloadStatus.BASELINE -> Triple(colors.elevatedSurface, colors.secondaryText, item.deltaLabel)
     }
     val border by animateColorAsState(
         targetValue = when {
             isPressed || isSelectedForChart -> colors.accent.copy(alpha = 0.65f)
+            item.status == OverloadStatus.HEAVIER_LOWER_REPS -> colors.warning.copy(alpha = 0.40f)
             else -> colors.divider
         },
         animationSpec = TrainingMotion.microTween(reducedMotion),
@@ -856,13 +1217,13 @@ private fun ProgressiveOverloadExerciseRow(
                 indication = LocalIndication.current,
                 onClick = onClick,
             )
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("overload_row_${item.exerciseName.lowercase().replace(" ", "_")}"),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = item.exerciseName.uppercase(),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 color = colors.primaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -870,96 +1231,267 @@ private fun ProgressiveOverloadExerciseRow(
             val comparisonText = if (item.previousSummary != null) {
                 "${item.previousSummary}  →  ${item.latestSummary}"
             } else {
-                "Baseline: ${item.latestSummary}"
+                "First log · ${item.latestSummary}"
             }
             Text(
                 text = comparisonText,
                 style = TrainingMonoStyles.microCaption,
-                color = colors.secondaryText,
+                color = colors.primaryText.copy(alpha = 0.88f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "${item.muscleGroup}  ·  ${item.sessionCount} session${if (item.sessionCount == 1) "" else "s"}  ·  Last ${item.latestDateLabel}",
-                style = MaterialTheme.typography.bodySmall,
+                text = "${item.muscleGroup} · ${item.sessionCount}x · ${item.latestDateLabel}",
+                style = TrainingMonoStyles.microCaption,
                 color = colors.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(modifier = Modifier.width(10.dp))
-        EditorialStatusTag(
-            label = if (item.status == OverloadStatus.PROGRESSED) "${item.deltaLabel} ↑" else item.deltaLabel,
-            containerColor = tagBg,
-            contentColor = tagColor,
-        )
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            EditorialStatusTag(
+                label = badgeText,
+                containerColor = tagBg,
+                contentColor = tagColor,
+            )
+            if (item.status == OverloadStatus.HEAVIER_LOWER_REPS) {
+                Text(
+                    text = item.deltaLabel,
+                    style = TrainingMonoStyles.microCaption,
+                    color = colors.warning,
+                )
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MuscleGroupDistributionCard(
-    items: List<MuscleDistributionItem>,
+private fun MuscleGroupProgressionCard(
+    report: MuscleProgressionReport,
+    showAll: Boolean,
+    onToggleShowAll: () -> Unit,
 ) {
     val colors = TrainingTheme.colors
-    Surface(
-        color = colors.secondarySurface,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, colors.divider),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        if (items.isEmpty()) {
-            Text(
-                text = "Complete workouts to see your anatomical muscle-group set balance across Chest, Back, Shoulders, Arms, Legs, and Core.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.secondaryText,
-                modifier = Modifier.padding(18.dp),
-            )
-        } else {
-            val topSets = items.maxOf { it.totalSets }.coerceAtLeast(1)
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (report.trainedMuscles.isNotEmpty()) {
+            val (topVolumeSubgroups, trainedSubgroups) = remember(report.trainedMuscles) {
+                val primaryList = mutableListOf<PresetMuscleSubgroup>()
+                val secondaryList = mutableListOf<PresetMuscleSubgroup>()
+                report.trainedMuscles.forEachIndexed { idx, item ->
+                    val mapped = mapMuscleNameToSubgroups(item.muscleGroup)
+                    if (idx < 2 || item.shareFraction >= 0.18f) {
+                        primaryList += mapped
+                    } else {
+                        secondaryList += mapped
+                    }
+                }
+                primaryList.distinct() to secondaryList.distinct().filterNot { it in primaryList }
+            }
+
+            Surface(
+                color = colors.secondarySurface,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, colors.divider),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("progress_muscle_heatmap_card"),
             ) {
+                Column(modifier = Modifier.padding(top = 14.dp)) {
+                    Text(
+                        text = "ANATOMICAL VOLUME HEATMAP",
+                        style = TrainingMonoStyles.microCaption,
+                        color = colors.mutedText,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    AnatomicalBodyMap(
+                        primarySubgroups = topVolumeSubgroups,
+                        secondarySubgroups = trainedSubgroups,
+                        primaryLabel = "TOP VOLUME",
+                        secondaryLabel = "TRAINED",
+                    )
+                }
+            }
+        }
+
+        Surface(
+            color = colors.secondarySurface,
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, colors.divider),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (report.trainedMuscles.isEmpty()) {
                 Text(
-                    text = "COMPLETED WORKING SETS BY ANATOMICAL GROUP",
-                    style = TrainingMonoStyles.microCaption,
-                    color = colors.mutedText,
+                    text = "Complete workouts to view anatomical set distribution, weekly frequency, and under-trained muscles.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.secondaryText,
+                    modifier = Modifier.padding(16.dp),
                 )
-                items.take(8).forEachIndexed { idx, item ->
-                    val pct = (item.shareFraction * 100f).roundToInt()
-                    val relativeBar = (item.totalSets.toFloat() / topSets.toFloat()).coerceIn(0.08f, 1f)
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = item.muscleGroup,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.primaryText,
-                            )
-                            Text(
-                                text = "${item.totalSets} SETS · $pct% (${item.sessionCount}x)",
-                                style = TrainingMonoStyles.microCaption,
-                                color = if (idx == 0) colors.accent else colors.secondaryText,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(colors.elevatedSurface),
-                        ) {
+            } else {
+                val topSets = report.trainedMuscles.maxOf { it.totalSets }.coerceAtLeast(1)
+                val visibleMuscles = if (showAll) report.trainedMuscles else report.trainedMuscles.take(6)
+
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(11.dp),
+                ) {
+                    Text(
+                        text = "WORKING SETS & WEEKLY FREQUENCY",
+                        style = TrainingMonoStyles.microCaption,
+                        color = colors.mutedText,
+                    )
+                    visibleMuscles.forEachIndexed { idx, item ->
+                        val pct = (item.shareFraction * 100f).roundToInt()
+                        val targetBar = (item.totalSets.toFloat() / topSets.toFloat()).coerceIn(0.08f, 1f)
+                        val animatedBar = rememberAnimatedMetricFloat(
+                            targetValue = targetBar,
+                            key = "muscle_bar_${item.muscleGroup}_${item.totalSets}",
+                        )
+                        val freqText = String.format(Locale.US, "%.1f/wk", item.weeklyFrequency)
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = item.muscleGroup,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.primaryText,
+                                )
+                                Text(
+                                    text = "${item.totalSets} sets · $freqText · $pct%",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = if (idx == 0) colors.accent else colors.secondaryText,
+                                )
+                            }
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(relativeBar)
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(if (idx == 0) colors.accent else colors.accent.copy(alpha = 0.55f)),
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.elevatedSurface),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(animatedBar.coerceIn(0.04f, 1f))
+                                        .height(7.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(
+                                            if (idx == 0) {
+                                                Brush.horizontalGradient(
+                                                    colors = listOf(colors.accent.copy(alpha = 0.72f), colors.accent),
+                                                )
+                                            } else {
+                                                Brush.horizontalGradient(
+                                                    colors = listOf(
+                                                        colors.accent.copy(alpha = 0.35f),
+                                                        colors.accent.copy(alpha = 0.62f),
+                                                    ),
+                                                )
+                                            },
+                                        ),
+                                )
+                            }
+                        }
+                    }
+
+                    if (report.trainedMuscles.size > 6) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        CleanExpandToggleRow(
+                            expanded = showAll,
+                            expandLabel = "SHOW ALL ${report.trainedMuscles.size} MUSCLE GROUPS",
+                            collapseLabel = "SHOW TOP 6",
+                            onToggle = onToggleShowAll,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (report.neglectedMuscles.isNotEmpty() && report.trainedMuscles.isNotEmpty()) {
+            Surface(
+                color = colors.secondarySurface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("progress_neglected_muscles_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WarningAmber,
+                            contentDescription = "Neglected muscle groups",
+                            tint = colors.warning,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "UNDER-TRAINED IN RANGE (0 SETS)",
+                            style = TrainingMonoStyles.microCaption,
+                            color = colors.warning,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        report.neglectedMuscles.forEach { muscle ->
+                            EditorialStatusTag(
+                                label = muscle,
+                                containerColor = colors.warningSubtle,
+                                contentColor = colors.warning,
                             )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private fun mapMuscleNameToSubgroups(muscleLabel: String): List<PresetMuscleSubgroup> {
+    val norm = muscleLabel.trim().uppercase()
+    // Exact or partial subgroup match first
+    val directSub = PresetMuscleSubgroup.entries.filter { sub ->
+        sub.displayName.equals(norm, ignoreCase = true) ||
+            sub.name.equals(norm, ignoreCase = true) ||
+            norm.contains(sub.displayName, ignoreCase = true)
+    }
+    if (directSub.isNotEmpty()) return directSub
+
+    // Major anatomical group fallback
+    val matchedGroup = when {
+        norm.contains("CHEST") || norm.contains("PEC") -> PresetMuscleGroup.CHEST
+        norm.contains("BACK") || norm.contains("LAT") || norm.contains("TRAP") -> PresetMuscleGroup.BACK
+        norm.contains("SHOULDER") || norm.contains("DELT") -> PresetMuscleGroup.SHOULDERS
+        norm.contains("ARM") -> PresetMuscleGroup.ARMS
+        norm.contains("LEG") || norm.contains("LOWER") -> PresetMuscleGroup.LEGS
+        norm.contains("CORE") || norm.contains("AB") -> PresetMuscleGroup.CORE
+        else -> PresetMuscleGroup.entries.firstOrNull { it.name.equals(norm, ignoreCase = true) }
+    }
+    if (matchedGroup != null) {
+        return PresetMuscleSubgroup.entries.filter { it.parent == matchedGroup }
+    }
+    return when {
+        norm.contains("BICEP") -> listOf(PresetMuscleSubgroup.BICEPS)
+        norm.contains("TRICEP") -> listOf(PresetMuscleSubgroup.TRICEPS)
+        norm.contains("FOREARM") -> listOf(PresetMuscleSubgroup.FOREARMS)
+        norm.contains("QUAD") -> listOf(PresetMuscleSubgroup.QUADRICEPS)
+        norm.contains("HAM") -> listOf(PresetMuscleSubgroup.HAMSTRINGS)
+        norm.contains("GLUTE") -> listOf(PresetMuscleSubgroup.GLUTES)
+        norm.contains("CALF") || norm.contains("CALV") -> listOf(PresetMuscleSubgroup.CALVES)
+        else -> emptyList()
     }
 }
 
@@ -977,9 +1509,9 @@ private fun HistoryEmptyCard(
     ) {
         Text(
             text = message,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = colors.secondaryText,
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(16.dp),
         )
     }
 }
@@ -987,10 +1519,18 @@ private fun HistoryEmptyCard(
 @Composable
 private fun StrengthProgressionChartCard(
     exerciseName: String,
-    points: List<StrengthTrendPoint>,
+    points: List<StrengthChartPoint>,
     unit: WeightUnit,
+    metric: StrengthChartMetric,
 ) {
     val colors = TrainingTheme.colors
+    val isEstimate = metric == StrengthChartMetric.ESTIMATED_1RM
+    val values = remember(points, metric) {
+        points.map { pt ->
+            if (isEstimate) pt.estimated1RmConverted else pt.loggedWeightConverted
+        }
+    }
+
     Surface(
         color = colors.secondarySurface,
         shape = RoundedCornerShape(20.dp),
@@ -999,11 +1539,12 @@ private fun StrengthProgressionChartCard(
             .fillMaxWidth()
             .testTag("strength_progression_chart_card"),
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             val latest = points.lastOrNull()
             val first = points.firstOrNull()
-            val delta = if (latest != null && first != null && points.size >= 2) {
-                latest.topWeightConverted - first.topWeightConverted
+            val delta = if (values.size >= 2) values.last() - values.first() else null
+            val repDelta = if (latest != null && first != null && points.size >= 2) {
+                latest.reps - first.reps
             } else {
                 null
             }
@@ -1013,28 +1554,56 @@ private fun StrengthProgressionChartCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = exerciseName.uppercase(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.primaryText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = exerciseName.uppercase(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.primaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isEstimate) {
+                            EditorialStatusTag(
+                                label = "ESTIMATE",
+                                containerColor = colors.elevatedSurface,
+                                contentColor = colors.secondaryText,
+                            )
+                        }
+                    }
                     Text(
                         text = latest?.let {
-                            "LATEST TOP SET: ${formatWeightTrimmed(it.topWeightConverted)} ${unit.label} × ${it.reps}"
-                        } ?: "NO SESSIONS YET",
+                            if (isEstimate) {
+                                "Est. 1RM ${formatWeightTrimmed(it.estimated1RmConverted)} ${unit.label} (${formatWeightTrimmed(it.loggedWeightConverted)} × ${it.reps})"
+                            } else {
+                                "Latest ${formatWeightTrimmed(it.loggedWeightConverted)} ${unit.label} × ${it.reps}"
+                            }
+                        } ?: "No sessions yet",
                         style = TrainingMonoStyles.microCaption,
                         color = colors.secondaryText,
                     )
                 }
                 if (delta != null) {
                     val sign = if (delta >= 0.0) "+" else ""
+                    val repNote = if (!isEstimate && repDelta != null && repDelta != 0) {
+                        val rSign = if (repDelta > 0) "+" else ""
+                        " · ${rSign}$repDelta R"
+                    } else {
+                        ""
+                    }
+                    val positiveTone = if (isEstimate) {
+                        delta >= 0.0
+                    } else {
+                        (delta > 0.0 && (repDelta ?: 0) >= -1) || (delta == 0.0 && (repDelta ?: 0) >= 0)
+                    }
                     EditorialStatusTag(
-                        label = "$sign${formatWeightTrimmed(delta)} ${unit.label}",
-                        containerColor = if (delta >= 0.0) colors.accentSubtle else colors.warningSubtle,
-                        contentColor = if (delta >= 0.0) colors.accent else colors.warning,
+                        label = "$sign${formatWeightTrimmed(delta)} ${unit.label}$repNote",
+                        containerColor = if (positiveTone) colors.accentSubtle else colors.warningSubtle,
+                        contentColor = if (positiveTone) colors.accent else colors.warning,
                     )
                 } else {
                     EditorialStatusTag(
@@ -1045,26 +1614,26 @@ private fun StrengthProgressionChartCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             if (points.size < 2) {
                 Text(
-                    text = "Log at least 2 completed sessions with $exerciseName to draw your progression curve.",
+                    text = "Log at least 2 completed sessions with $exerciseName to chart your ${if (isEstimate) "estimated 1RM" else "logged weight"} curve.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.mutedText,
                 )
             } else {
-                val minW = points.minOf { it.topWeightConverted }
-                val maxW = points.maxOf { it.topWeightConverted }
+                val minW = values.minOrNull() ?: 0.0
+                val maxW = values.maxOrNull() ?: 10.0
                 val span = (maxW - minW).coerceAtLeast(5.0)
                 val paddedMin = (minW - span * 0.15).coerceAtLeast(0.0)
                 val paddedMax = maxW + span * 0.15
 
                 val reducedMotion = TrainingTheme.reducedMotion
-                val sweepProgress = remember(exerciseName, points) {
+                val sweepProgress = remember(exerciseName, points, metric) {
                     Animatable(if (reducedMotion) 1f else 0f)
                 }
-                LaunchedEffect(exerciseName, points, reducedMotion) {
+                LaunchedEffect(exerciseName, points, metric, reducedMotion) {
                     if (reducedMotion) {
                         sweepProgress.snapTo(1f)
                     } else {
@@ -1076,10 +1645,12 @@ private fun StrengthProgressionChartCard(
                     }
                 }
 
+                val curveColor = if (isEstimate) colors.recoveryGreen else colors.accent
+
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(126.dp),
+                        .height(124.dp),
                 ) {
                     val padX = 14.dp.toPx()
                     val padTop = 14.dp.toPx()
@@ -1097,9 +1668,9 @@ private fun StrengthProgressionChartCard(
                         )
                     }
 
-                    val coords = points.mapIndexed { idx, pt ->
-                        val x = padX + (plotW * idx / (points.size - 1).coerceAtLeast(1))
-                        val normY = ((pt.topWeightConverted - paddedMin) / (paddedMax - paddedMin).coerceAtLeast(1.0)).toFloat()
+                    val coords = values.mapIndexed { idx, value ->
+                        val x = padX + (plotW * idx / (values.size - 1).coerceAtLeast(1))
+                        val normY = ((value - paddedMin) / (paddedMax - paddedMin).coerceAtLeast(1.0)).toFloat()
                         val y = padTop + plotH * (1f - normY.coerceIn(0f, 1f))
                         Offset(x, y)
                     }
@@ -1120,28 +1691,28 @@ private fun StrengthProgressionChartCard(
                         drawPath(
                             path = fillPath,
                             brush = Brush.verticalGradient(
-                                colors = listOf(colors.accent.copy(alpha = 0.26f), Color.Transparent),
+                                colors = listOf(curveColor.copy(alpha = 0.24f), Color.Transparent),
                                 startY = padTop,
                                 endY = size.height - padBottom,
                             ),
                         )
                         drawPath(
                             path = linePath,
-                            color = colors.accent,
+                            color = curveColor,
                             style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
 
                         coords.forEachIndexed { idx, pt ->
                             if (idx == coords.lastIndex) {
                                 drawCircle(
-                                    color = colors.accent.copy(alpha = 0.28f),
+                                    color = curveColor.copy(alpha = 0.28f),
                                     radius = 9.5.dp.toPx(),
                                     center = pt,
                                 )
                             }
                             drawCircle(colors.background, radius = 5.5.dp.toPx(), center = pt)
                             drawCircle(
-                                color = if (idx == coords.lastIndex) colors.accent else colors.primaryText,
+                                color = if (idx == coords.lastIndex) curveColor else colors.primaryText,
                                 radius = 3.8.dp.toPx(),
                                 center = pt,
                             )

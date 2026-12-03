@@ -10,6 +10,7 @@ import com.example.domain.model.RecentActivityFilter
 import com.example.domain.model.RecentActivityItem
 import com.example.domain.model.TimelineDayStatus
 import com.example.domain.model.TodayHeroState
+import com.example.domain.model.WeeklyDayOverride
 import com.example.domain.model.WeeklyTimelineDay
 import com.example.domain.model.WeeklyTimelineState
 import com.example.domain.model.WorkoutDayPlan
@@ -35,12 +36,60 @@ object TrainingDashboardCalculators {
     }
 
     /**
-     * Resolves Today's Workout Hero state across all 6 required states.
+     * Resolves the effective scheduled day for [date] by overlaying any week-specific override
+     * for [plan.id] and [date.startOfIsoWeek()] onto the reusable template day.
+     * Editing one week NEVER affects other weeks or the reusable template.
+     */
+    fun resolveEffectiveDay(
+        plan: WorkoutPlan?,
+        date: TrainingDate,
+        weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
+    ): WorkoutDayPlan? {
+        if (plan == null) return null
+        val weekStart = date.startOfIsoWeek()
+        val dow = date.dayOfWeek()
+        val baseDay = plan.days.firstOrNull { it.dayOfWeek == dow }
+        val override = weeklyOverrides.firstOrNull {
+            it.planId == plan.id && it.weekStart == weekStart && it.dayOfWeek == dow
+        } ?: return baseDay
+
+        return WorkoutDayPlan(
+            id = baseDay?.id ?: -override.id,
+            planId = plan.id,
+            dayOfWeek = dow,
+            title = override.title,
+            muscleGroups = override.muscleGroups,
+            isRestDay = override.isRestDay,
+            estimatedDurationMinutes = override.estimatedDurationMinutes,
+            heroImageKey = override.heroImageKey,
+            exercises = override.exercises,
+            isWeekCustomized = true,
+            weekOverrideId = override.id,
+        )
+    }
+
+    /**
+     * Resolves all 7 days (Mon..Sun) for [weekStart] with any week-specific overrides applied.
+     */
+    fun resolveEffectiveWeekDays(
+        plan: WorkoutPlan,
+        weekStart: TrainingDate,
+        weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
+    ): List<WorkoutDayPlan> {
+        val monday = weekStart.startOfIsoWeek()
+        return monday.weekDates().mapNotNull { date ->
+            resolveEffectiveDay(plan, date, weeklyOverrides)
+        }
+    }
+
+    /**
+     * Resolves Today's Workout Hero state across all required states, respecting week-specific overrides.
      */
     fun resolveTodayHeroState(
         today: TrainingDate,
         activePlan: WorkoutPlan?,
         allSessions: List<WorkoutSessionRecord>,
+        weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
     ): TodayHeroState {
         // Priority 1 (State 6): Any active IN_PROGRESS session must always be recoverable
         val activeSession = allSessions
@@ -95,9 +144,8 @@ object TrainingDashboardCalculators {
             return TodayHeroState.NoPlan
         }
 
-        val daysByDow = activePlan.days.associateBy { it.dayOfWeek }
-        val todayPlanDay = daysByDow[today.dayOfWeek()]
-        val nextScheduled = findNextScheduledTrainingDay(today, activePlan)
+        val todayPlanDay = resolveEffectiveDay(activePlan, today, weeklyOverrides)
+        val nextScheduled = findNextScheduledTrainingDay(today, activePlan, weeklyOverrides)
 
         // Priority 4 (State 2): Scheduled Rest Day (never pressure user to train)
         if (todayPlanDay != null && todayPlanDay.isRestDay) {
@@ -139,7 +187,7 @@ object TrainingDashboardCalculators {
         }
 
         // Priority 6: Open/unscheduled day in an active plan -> check for most recent missed day this week
-        val missedEarlier = findMostRecentMissedDayInWeek(today, activePlan, allSessions)
+        val missedEarlier = findMostRecentMissedDayInWeek(today, activePlan, allSessions, weeklyOverrides)
         if (missedEarlier != null) {
             return TodayHeroState.Missed(
                 missedWorkoutDay = missedEarlier.first,
@@ -159,12 +207,12 @@ object TrainingDashboardCalculators {
     fun findNextScheduledTrainingDay(
         fromDate: TrainingDate,
         plan: WorkoutPlan,
+        weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
     ): Pair<WorkoutDayPlan, TrainingDate>? {
-        val daysByDow = plan.days.associateBy { it.dayOfWeek }
         for (offset in 1..7) {
             val candidateDate = fromDate.plusDays(offset)
-            val candidateDay = daysByDow[candidateDate.dayOfWeek()]
-            if (candidateDay != null && !candidateDay.isRestDay && candidateDay.exercises.isNotEmpty()) {
+            val candidateDay = resolveEffectiveDay(plan, candidateDate, weeklyOverrides)
+            if (candidateDay != null && !candidateDay.isRestDay && (candidateDay.exercises.isNotEmpty() || candidateDay.muscleGroups.isNotEmpty())) {
                 return candidateDay to candidateDate
             }
         }
@@ -175,8 +223,8 @@ object TrainingDashboardCalculators {
         today: TrainingDate,
         plan: WorkoutPlan,
         sessions: List<WorkoutSessionRecord>,
+        weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
     ): Pair<WorkoutDayPlan, TrainingDate>? {
-        val daysByDow = plan.days.associateBy { it.dayOfWeek }
         val completedDates = sessions
             .filter { it.status == SessionStatus.COMPLETED }
             .map { it.scheduledDate }
@@ -186,7 +234,7 @@ object TrainingDashboardCalculators {
         var cursor = today.minusDays(1)
         while (cursor >= weekStart) {
             if (cursor >= plan.createdDate) {
-                val planned = daysByDow[cursor.dayOfWeek()]
+                val planned = resolveEffectiveDay(plan, cursor, weeklyOverrides)
                 if (planned != null && !planned.isRestDay && planned.exercises.isNotEmpty() && cursor !in completedDates) {
                     return planned to cursor
                 }
@@ -208,15 +256,15 @@ object TrainingDashboardCalculators {
         selectedDate: TrainingDate,
         activePlan: WorkoutPlan?,
         allSessions: List<WorkoutSessionRecord>,
+        weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
     ): WeeklyTimelineState {
         val weekStart = weekAnchorDate.startOfIsoWeek()
         val weekDates = weekStart.weekDates()
-        val daysByDow = activePlan?.days?.associateBy { it.dayOfWeek }.orEmpty()
         val sessionsByDate = allSessions.groupBy { it.scheduledDate }
 
         val timelineDays = weekDates.map { date ->
             val daySessions = sessionsByDate[date].orEmpty()
-            val plannedDay = daysByDow[date.dayOfWeek()]
+            val plannedDay = resolveEffectiveDay(activePlan, date, weeklyOverrides)
             val isToday = date == today
             val isFuture = date > today
 
@@ -353,6 +401,7 @@ object TrainingDashboardCalculators {
         activePlan: WorkoutPlan?,
         allSessions: List<WorkoutSessionRecord>,
         preferredUnit: WeightUnit,
+        weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
     ): PerformanceSnapshot {
         val weekStart = today.startOfIsoWeek()
         val weekEnd = today.endOfIsoWeek()
@@ -416,11 +465,10 @@ object TrainingDashboardCalculators {
         val completedDatesThisWeek = completedWeekSessions.map { it.scheduledDate }.toSet()
 
         if (activePlan != null) {
-            val daysByDow = activePlan.days.associateBy { it.dayOfWeek }
             var cursor = weekStart
             while (cursor <= today) {
                 if (cursor >= activePlan.createdDate) {
-                    val plannedDay = daysByDow[cursor.dayOfWeek()]
+                    val plannedDay = resolveEffectiveDay(activePlan, cursor, weeklyOverrides)
                     if (plannedDay != null && !plannedDay.isRestDay && plannedDay.exercises.isNotEmpty()) {
                         elapsedOpportunities++
                         if (cursor in completedDatesThisWeek) {

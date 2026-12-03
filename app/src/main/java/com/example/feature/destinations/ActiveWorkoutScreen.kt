@@ -1,9 +1,16 @@
 package com.example.feature.destinations
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,8 +45,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -73,6 +82,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -483,14 +494,26 @@ fun ActiveWorkoutScreen(
                     items = currentSession.exerciseSnapshots,
                     key = { _, ex -> ex.id },
                 ) { index, exercise ->
+                    val nextAvailableIndex = currentSession.exerciseSnapshots
+                        .withIndex()
+                        .firstOrNull { it.index > index && !it.value.isSkipped }
+                        ?.index
                     ActiveExerciseLadderRow(
                         index = index,
                         exercise = exercise,
                         isCurrent = index == currentSession.currentExerciseIndex,
+                        hasNextExercise = nextAvailableIndex != null,
                         previousPerformanceLabel = previousPerformanceByName[exercise.exerciseName.trim().lowercase()],
                         onSelectExercise = {
                             scope.launch {
                                 repository.updateCurrentExerciseIndex(currentSession.id, index)
+                            }
+                        },
+                        onMoveNextExercise = {
+                            if (nextAvailableIndex != null) {
+                                scope.launch {
+                                    repository.updateCurrentExerciseIndex(currentSession.id, nextAvailableIndex)
+                                }
                             }
                         },
                         onLogSetInstant = { reps, weight, unit, markPr ->
@@ -592,6 +615,117 @@ fun ActiveWorkoutScreen(
                                 .fillMaxWidth()
                                 .testTag("active_workout_cancel_button"),
                         )
+                        Spacer(modifier = Modifier.height(72.dp))
+                    }
+                }
+            }
+        }
+
+        // Floating Sticky Rest Timer Pill — always reachable one-handed while scrolling deep into a workout
+        val reducedMotion = TrainingTheme.reducedMotion
+        AnimatedVisibility(
+            visible = restSecondsRemaining > 0,
+            enter = if (reducedMotion) {
+                fadeIn(tween(0))
+            } else {
+                slideInVertically(TrainingMotion.popSpring(false)) { it + 48 } +
+                    fadeIn(TrainingMotion.microTween(false))
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(0))
+            } else {
+                slideOutVertically(TrainingMotion.microTween(false)) { it + 48 } +
+                    fadeOut(TrainingMotion.microTween(false))
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .widthIn(max = 520.dp),
+        ) {
+            val restProgress = (restSecondsRemaining.toFloat() / restSecondsTotal.coerceAtLeast(1)).coerceIn(0f, 1f)
+            Surface(
+                color = colors.elevatedSurface.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.2.dp, colors.accent.copy(alpha = 0.75f)),
+                shadowElevation = 14.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("active_workout_sticky_rest_pill"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                                drawArc(
+                                    color = colors.divider,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    style = stroke,
+                                )
+                                drawArc(
+                                    color = colors.accent,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * restProgress,
+                                    useCenter = false,
+                                    style = stroke,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Filled.Timer,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "REST TIMER",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.secondaryText,
+                            )
+                            Text(
+                                text = formatElapsedClock(restSecondsRemaining.toLong()),
+                                style = TrainingMonoStyles.telemetryLarge,
+                                color = colors.accent,
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        RestQuickPill(
+                            label = "-15S",
+                            onClick = {
+                                restSecondsRemaining = (restSecondsRemaining - 15).coerceAtLeast(0)
+                            },
+                        )
+                        RestQuickPill(
+                            label = "+15S",
+                            onClick = {
+                                restSecondsRemaining += 15
+                                restSecondsTotal = maxOf(restSecondsTotal, restSecondsRemaining)
+                            },
+                        )
+                        RestQuickPill(
+                            label = "SKIP",
+                            onClick = { restSecondsRemaining = 0 },
+                        )
                     }
                 }
             }
@@ -646,8 +780,10 @@ private fun ActiveExerciseLadderRow(
     index: Int,
     exercise: SessionExerciseSnapshot,
     isCurrent: Boolean,
+    hasNextExercise: Boolean,
     previousPerformanceLabel: String?,
     onSelectExercise: () -> Unit,
+    onMoveNextExercise: () -> Unit,
     onLogSetInstant: (reps: Int, weight: Double?, unit: WeightUnit, markPr: Boolean) -> Unit,
     onEditSet: (CompletedSetRecord) -> Unit,
     onDeleteSet: (Long) -> Unit,
@@ -994,6 +1130,13 @@ private fun ActiveExerciseLadderRow(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f),
                             ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Set ${set.setNumber} completed",
+                                    tint = colors.recoveryGreen,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "S${set.setNumber}",
                                     style = TrainingMonoStyles.telemetrySmall,
@@ -1208,6 +1351,51 @@ private fun ActiveExerciseLadderRow(
                             text = stringResource(R.string.active_workout_log_set),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isCurrent) colors.onAccent else colors.primaryText,
+                        )
+                    }
+                }
+            }
+
+            if (isCurrent && hasNextExercise) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val nextInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    color = colors.elevatedSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .pressableScale(nextInteraction, pressedScale = 0.96f, pressDepthDp = 1.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            interactionSource = nextInteraction,
+                            indication = LocalIndication.current,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onMoveNextExercise()
+                            },
+                        )
+                        .testTag("active_next_exercise_button_$index"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = "NEXT EXERCISE",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.accent,
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = "Move to next exercise",
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }

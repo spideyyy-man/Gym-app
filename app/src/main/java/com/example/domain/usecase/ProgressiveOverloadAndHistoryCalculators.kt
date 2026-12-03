@@ -4,12 +4,24 @@ import com.example.core.time.TrainingDate
 import com.example.data.local.ExerciseLoadType
 import com.example.data.local.SessionStatus
 import com.example.data.local.WeightUnit
+import com.example.domain.model.PresetMuscleGroup
+import com.example.domain.model.PresetMuscleSubgroup
 import com.example.domain.model.WorkoutSessionRecord
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.round
+
+enum class ProgressTimeRange(val shortLabel: String, val daysBack: Int?) {
+    WEEK("1W", 7),
+    MONTH("1M", 30),
+    THREE_MONTHS("3M", 90),
+    SIX_MONTHS("6M", 180),
+    ALL_TIME("ALL", null),
+}
 
 enum class OverloadStatus {
     PROGRESSED,
+    HEAVIER_LOWER_REPS,
     STEADY,
     DELOAD,
     BASELINE,
@@ -26,6 +38,10 @@ data class ExerciseOverloadItem(
     val sessionCount: Int,
     val latestDateLabel: String,
     val latestSessionId: Long,
+    val weightDeltaLabel: String? = null,
+    val repDeltaLabel: String? = null,
+    val previousEstimated1Rm: Double? = null,
+    val latestEstimated1Rm: Double? = null,
 )
 
 data class ProgressiveOverloadSummary(
@@ -34,6 +50,25 @@ data class ProgressiveOverloadSummary(
     val deloadCount: Int,
     val baselineCount: Int,
     val items: List<ExerciseOverloadItem>,
+    val heavierLowerRepsCount: Int = 0,
+)
+
+data class StrengthChartPoint(
+    val dateShort: String,
+    val loggedWeightConverted: Double,
+    val reps: Int,
+    val estimated1RmConverted: Double,
+)
+
+data class PersonalRecordComparisonItem(
+    val exerciseName: String,
+    val bestWeightLabel: String,
+    val bestReps: Int,
+    val bestDisplay: String,
+    val dateLabel: String,
+    val previousRecordDisplay: String?,
+    val improvementLabel: String?,
+    val sessionId: Long,
 )
 
 data class WeeklyHistoryGroup(
@@ -74,6 +109,13 @@ data class MuscleDistributionItem(
     val totalSets: Int,
     val sessionCount: Int,
     val shareFraction: Float,
+    val weeklyFrequency: Double = 0.0,
+)
+
+data class MuscleProgressionReport(
+    val trainedMuscles: List<MuscleDistributionItem>,
+    val neglectedMuscles: List<String>,
+    val activeWeeksSpan: Int,
 )
 
 data class TrainingFrequencySummary(
@@ -89,8 +131,10 @@ enum class HistoryStatusFilter(val label: String) {
 }
 
 /**
- * Pure domain calculators for Progressive Overload tracking and Week/Month/Calendar workout history.
- * Strictly grounded in persisted Room workout sessions — zero fabricated or hardcoded stats.
+ * Pure domain calculators for TRAINING 2.1 Progress, Honest Progressive Overload,
+ * Personal Records comparison, Anatomical Muscle-Group Progression, and Workout History.
+ *
+ * Strictly grounded in persisted Room workout sessions — zero fabricated or zero-filled stats.
  */
 object ProgressiveOverloadAndHistoryCalculators {
 
@@ -103,65 +147,31 @@ object ProgressiveOverloadAndHistoryCalculators {
         val topWeightConverted: Double?,
         val repsAtTopSet: Int,
         val estimated1Rm: Double?,
+        val hasExplicitPrFlag: Boolean = false,
     )
 
+    fun filterSessionsByTimeRange(
+        allSessions: List<WorkoutSessionRecord>,
+        range: ProgressTimeRange,
+        today: TrainingDate,
+    ): List<WorkoutSessionRecord> {
+        val daysBack = range.daysBack ?: return allSessions
+        val cutoff = today.minusDays(daysBack - 1)
+        return allSessions.filter { it.scheduledDate >= cutoff }
+    }
+
+    /**
+     * Honest Progressive Overload evaluation:
+     * - Compares latest completed session vs. previous completed session per exercise.
+     * - NEVER falsely claims PROGRESSED when weight increases while repetitions collapse
+     *   (e.g. 80 kg × 10 → 85 kg × 3 is explicitly flagged HEAVIER_LOWER_REPS, NOT PROGRESSED).
+     * - Clearly separates actual logged performance from estimated 1RM (Epley).
+     */
     fun calculateProgressiveOverload(
         allSessions: List<WorkoutSessionRecord>,
         preferredUnit: WeightUnit,
     ): ProgressiveOverloadSummary {
-        val completed = allSessions
-            .filter { it.status == SessionStatus.COMPLETED }
-            .sortedBy { it.completedAtMillis ?: it.startedAtMillis }
-
-        val historyByExercise = linkedMapOf<String, MutableList<ExerciseSessionBest>>()
-
-        completed.forEach { session ->
-            val ts = session.completedAtMillis ?: session.startedAtMillis
-            session.exerciseSnapshots.forEach { snap ->
-                if (snap.completedSets.isEmpty()) return@forEach
-
-                val weightedSets = snap.completedSets.filter {
-                    it.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && (it.weight ?: 0.0) > 0.0 && it.reps > 0
-                }
-                if (weightedSets.isNotEmpty()) {
-                    val bestSet = weightedSets.maxWith(
-                        compareBy<com.example.domain.model.CompletedSetRecord> { set ->
-                            val w = convertWeight(set.weight ?: 0.0, set.weightUnit, preferredUnit)
-                            epley1Rm(w, set.reps)
-                        }.thenBy { set ->
-                            convertWeight(set.weight ?: 0.0, set.weightUnit, preferredUnit)
-                        }.thenBy { it.reps },
-                    )
-                    val convertedW = convertWeight(bestSet.weight ?: 0.0, bestSet.weightUnit, preferredUnit)
-                    historyByExercise.getOrPut(snap.exerciseName) { mutableListOf() }.add(
-                        ExerciseSessionBest(
-                            sessionId = session.id,
-                            date = session.scheduledDate,
-                            timestampMillis = ts,
-                            muscleGroup = snap.muscleGroup,
-                            isWeighted = true,
-                            topWeightConverted = convertedW,
-                            repsAtTopSet = bestSet.reps,
-                            estimated1Rm = epley1Rm(convertedW, bestSet.reps),
-                        ),
-                    )
-                } else {
-                    val bestBw = snap.completedSets.maxByOrNull { it.reps } ?: return@forEach
-                    historyByExercise.getOrPut(snap.exerciseName) { mutableListOf() }.add(
-                        ExerciseSessionBest(
-                            sessionId = session.id,
-                            date = session.scheduledDate,
-                            timestampMillis = ts,
-                            muscleGroup = snap.muscleGroup,
-                            isWeighted = false,
-                            topWeightConverted = null,
-                            repsAtTopSet = bestBw.reps,
-                            estimated1Rm = null,
-                        ),
-                    )
-                }
-            }
-        }
+        val historyByExercise = collectExerciseSessionBests(allSessions, preferredUnit)
 
         val items = historyByExercise.entries.map { (exerciseName, entries) ->
             val latest = entries.last()
@@ -170,7 +180,12 @@ object ProgressiveOverloadAndHistoryCalculators {
             val latestSummary = formatBestSummary(latest, preferredUnit)
             val previousSummary = previous?.let { formatBestSummary(it, preferredUnit) }
 
+            val weightDeltaLabel: String?
+            val repDeltaLabel: String?
+
             val (status, deltaLabel) = if (previous == null) {
+                weightDeltaLabel = null
+                repDeltaLabel = null
                 OverloadStatus.BASELINE to "FIRST LOG"
             } else if (latest.isWeighted && previous.isWeighted) {
                 val latestW = latest.topWeightConverted ?: 0.0
@@ -179,25 +194,49 @@ object ProgressiveOverloadAndHistoryCalculators {
                 val repDiff = latest.repsAtTopSet - previous.repsAtTopSet
                 val e1rmDiff = (latest.estimated1Rm ?: 0.0) - (previous.estimated1Rm ?: 0.0)
 
+                weightDeltaLabel = when {
+                    weightDiff > 0.05 -> "+${formatWeight(weightDiff)} ${preferredUnit.label}"
+                    weightDiff < -0.05 -> "-${formatWeight(abs(weightDiff))} ${preferredUnit.label}"
+                    else -> "0 ${preferredUnit.label}"
+                }
+                repDeltaLabel = when {
+                    repDiff > 0 -> "+$repDiff REP${if (repDiff == 1) "" else "S"}"
+                    repDiff < 0 -> "$repDiff REP${if (repDiff == -1) "" else "S"}"
+                    else -> "0 REPS"
+                }
+
                 when {
-                    weightDiff > 0.05 -> OverloadStatus.PROGRESSED to "+${formatWeight(weightDiff)} ${preferredUnit.label}"
-                    abs(weightDiff) <= 0.05 && repDiff > 0 -> OverloadStatus.PROGRESSED to "+$repDiff REPS"
-                    e1rmDiff > 0.5 -> OverloadStatus.PROGRESSED to "+${formatWeight(e1rmDiff)} ${preferredUnit.label} EST"
-                    e1rmDiff < -0.5 -> {
-                        val drop = if (weightDiff < -0.05) {
-                            "-${formatWeight(abs(weightDiff))} ${preferredUnit.label}"
-                        } else {
-                            "$repDiff REPS"
+                    weightDiff > 0.05 -> {
+                        when {
+                            repDiff > 0 -> OverloadStatus.PROGRESSED to "+${formatWeight(weightDiff)} ${preferredUnit.label} · +$repDiff"
+                            repDiff == 0 -> OverloadStatus.PROGRESSED to "+${formatWeight(weightDiff)} ${preferredUnit.label}"
+                            repDiff == -1 && e1rmDiff >= 0.0 -> OverloadStatus.PROGRESSED to "+${formatWeight(weightDiff)} ${preferredUnit.label} · -1 REP"
+                            else -> OverloadStatus.HEAVIER_LOWER_REPS to "+${formatWeight(weightDiff)} ${preferredUnit.label} · $repDiff REPS"
                         }
-                        OverloadStatus.DELOAD to drop
                     }
-                    else -> OverloadStatus.STEADY to "MATCHED"
+                    abs(weightDiff) <= 0.05 -> {
+                        when {
+                            repDiff > 0 -> OverloadStatus.PROGRESSED to "+$repDiff REP${if (repDiff == 1) "" else "S"}"
+                            repDiff < 0 -> OverloadStatus.DELOAD to "$repDiff REP${if (repDiff == -1) "" else "S"}"
+                            else -> OverloadStatus.STEADY to "MATCHED"
+                        }
+                    }
+                    else -> {
+                        // Weight decreased: only genuine progression if reps rose substantially and e1RM increased clearly
+                        if (e1rmDiff > 0.5 && repDiff >= 3) {
+                            OverloadStatus.PROGRESSED to "+${formatWeight(e1rmDiff)} ${preferredUnit.label} EST"
+                        } else {
+                            OverloadStatus.DELOAD to "-${formatWeight(abs(weightDiff))} ${preferredUnit.label}"
+                        }
+                    }
                 }
             } else {
                 val repDiff = latest.repsAtTopSet - previous.repsAtTopSet
+                weightDeltaLabel = null
+                repDeltaLabel = if (repDiff >= 0) "+$repDiff REPS" else "$repDiff REPS"
                 when {
-                    repDiff > 0 -> OverloadStatus.PROGRESSED to "+$repDiff REPS"
-                    repDiff < 0 -> OverloadStatus.DELOAD to "$repDiff REPS"
+                    repDiff > 0 -> OverloadStatus.PROGRESSED to "+$repDiff REP${if (repDiff == 1) "" else "S"}"
+                    repDiff < 0 -> OverloadStatus.DELOAD to "$repDiff REP${if (repDiff == -1) "" else "S"}"
                     else -> OverloadStatus.STEADY to "MATCHED"
                 }
             }
@@ -213,14 +252,19 @@ object ProgressiveOverloadAndHistoryCalculators {
                 sessionCount = entries.size,
                 latestDateLabel = "${latest.date.shortMonthLabel()} ${latest.date.dayOfMonth}",
                 latestSessionId = latest.sessionId,
+                weightDeltaLabel = weightDeltaLabel,
+                repDeltaLabel = repDeltaLabel,
+                previousEstimated1Rm = previous?.estimated1Rm,
+                latestEstimated1Rm = latest.estimated1Rm,
             )
         }.sortedWith(
             compareBy<ExerciseOverloadItem> { item ->
                 when (item.status) {
                     OverloadStatus.PROGRESSED -> 0
-                    OverloadStatus.STEADY -> 1
-                    OverloadStatus.DELOAD -> 2
-                    OverloadStatus.BASELINE -> 3
+                    OverloadStatus.HEAVIER_LOWER_REPS -> 1
+                    OverloadStatus.STEADY -> 2
+                    OverloadStatus.DELOAD -> 3
+                    OverloadStatus.BASELINE -> 4
                 }
             }.thenByDescending { it.sessionCount }.thenBy { it.exerciseName },
         )
@@ -231,6 +275,143 @@ object ProgressiveOverloadAndHistoryCalculators {
             deloadCount = items.count { it.status == OverloadStatus.DELOAD },
             baselineCount = items.count { it.status == OverloadStatus.BASELINE },
             items = items,
+            heavierLowerRepsCount = items.count { it.status == OverloadStatus.HEAVIER_LOWER_REPS },
+        )
+    }
+
+    /**
+     * Builds per-exercise strength progression points separating ACTUAL logged weight from
+     * estimated 1RM (Epley formula). Never synthesizes or zero-fills missing dates.
+     */
+    fun buildStrengthProgressionSeries(
+        allSessions: List<WorkoutSessionRecord>,
+        preferredUnit: WeightUnit,
+    ): Map<String, List<StrengthChartPoint>> {
+        val completed = allSessions
+            .filter { it.status == SessionStatus.COMPLETED }
+            .sortedBy { it.completedAtMillis ?: it.startedAtMillis }
+
+        val map = linkedMapOf<String, MutableList<StrengthChartPoint>>()
+        completed.forEach { session ->
+            session.exerciseSnapshots.forEach { ex ->
+                val weightedSets = ex.completedSets.filter {
+                    it.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && (it.weight ?: 0.0) > 0.0 && it.reps > 0
+                }
+                val topLoadedSet = weightedSets.maxWithOrNull(
+                    compareBy<com.example.domain.model.CompletedSetRecord> {
+                        convertWeight(it.weight ?: 0.0, it.weightUnit, preferredUnit)
+                    }.thenBy { it.reps },
+                )
+                if (topLoadedSet != null && topLoadedSet.weight != null) {
+                    val convertedW = convertWeight(topLoadedSet.weight, topLoadedSet.weightUnit, preferredUnit)
+                    val bestE1rm = weightedSets.maxOf { set ->
+                        val w = convertWeight(set.weight ?: 0.0, set.weightUnit, preferredUnit)
+                        epley1Rm(w, set.reps)
+                    }
+                    map.getOrPut(ex.exerciseName) { mutableListOf() }.add(
+                        StrengthChartPoint(
+                            dateShort = "${session.scheduledDate.shortMonthLabel()} ${session.scheduledDate.dayOfMonth}",
+                            loggedWeightConverted = convertedW,
+                            reps = topLoadedSet.reps,
+                            estimated1RmConverted = bestE1rm,
+                        ),
+                    )
+                }
+            }
+        }
+
+        return map.entries
+            .sortedWith(compareByDescending<Map.Entry<String, MutableList<StrengthChartPoint>>> { it.value.size }.thenBy { it.key })
+            .associate { it.key to it.value.toList() }
+    }
+
+    /**
+     * Computes real Personal Records per exercise from COMPLETED sessions alongside
+     * the previous record achieved before it so improvement is immediately clear.
+     */
+    fun calculatePersonalRecordsWithComparison(
+        allSessions: List<WorkoutSessionRecord>,
+        preferredUnit: WeightUnit,
+    ): List<PersonalRecordComparisonItem> {
+        val historyByExercise = collectExerciseSessionBests(allSessions, preferredUnit)
+        val records = mutableListOf<PersonalRecordComparisonItem>()
+
+        historyByExercise.forEach { (exerciseName, chronologicalEntries) ->
+            var currentBest: ExerciseSessionBest? = null
+            var priorBestBeforeCurrent: ExerciseSessionBest? = null
+
+            chronologicalEntries.forEach { entry ->
+                val prev = currentBest
+                val isStrictlyBetter = when {
+                    prev == null -> true
+                    entry.isWeighted && prev.isWeighted -> {
+                        val curW = entry.topWeightConverted ?: 0.0
+                        val prevW = prev.topWeightConverted ?: 0.0
+                        val curE1rm = entry.estimated1Rm ?: 0.0
+                        val prevE1rm = prev.estimated1Rm ?: 0.0
+                        (curW > prevW + 0.05 && entry.repsAtTopSet >= prev.repsAtTopSet) ||
+                            (abs(curW - prevW) <= 0.05 && entry.repsAtTopSet > prev.repsAtTopSet) ||
+                            curE1rm > prevE1rm + 0.5 ||
+                            (entry.hasExplicitPrFlag && curW >= prevW - 0.05)
+                    }
+                    !entry.isWeighted && !prev.isWeighted -> entry.repsAtTopSet > prev.repsAtTopSet
+                    else -> entry.isWeighted
+                }
+                if (isStrictlyBetter) {
+                    if (prev != null) {
+                        priorBestBeforeCurrent = prev
+                    }
+                    currentBest = entry
+                }
+            }
+
+            val best = currentBest ?: return@forEach
+            val prior = priorBestBeforeCurrent
+            // Surface as a PR when either explicitly marked PR OR a genuine multi-session beat OR weighted top set
+            if (prior != null || best.hasExplicitPrFlag || chronologicalEntries.size >= 2) {
+                val improvement = if (prior != null) {
+                    if (best.isWeighted && prior.isWeighted) {
+                        val wDiff = (best.topWeightConverted ?: 0.0) - (prior.topWeightConverted ?: 0.0)
+                        val rDiff = best.repsAtTopSet - prior.repsAtTopSet
+                        when {
+                            wDiff > 0.05 && rDiff >= 0 -> "+${formatWeight(wDiff)} ${preferredUnit.label}" + if (rDiff > 0) " · +$rDiff REPS" else ""
+                            abs(wDiff) <= 0.05 && rDiff > 0 -> "+$rDiff REP${if (rDiff == 1) "" else "S"}"
+                            wDiff > 0.05 -> "+${formatWeight(wDiff)} ${preferredUnit.label}"
+                            else -> "+${formatWeight((best.estimated1Rm ?: 0.0) - (prior.estimated1Rm ?: 0.0))} ${preferredUnit.label} EST"
+                        }
+                    } else {
+                        val rDiff = best.repsAtTopSet - prior.repsAtTopSet
+                        if (rDiff > 0) "+$rDiff REPS" else null
+                    }
+                } else if (best.hasExplicitPrFlag) {
+                    "NEW PR"
+                } else {
+                    null
+                }
+
+                records.add(
+                    PersonalRecordComparisonItem(
+                        exerciseName = exerciseName,
+                        bestWeightLabel = if (best.isWeighted && best.topWeightConverted != null) {
+                            "${formatWeight(best.topWeightConverted)} ${preferredUnit.label}"
+                        } else {
+                            "BW"
+                        },
+                        bestReps = best.repsAtTopSet,
+                        bestDisplay = formatBestSummary(best, preferredUnit),
+                        dateLabel = best.date.fullEditorialDate(),
+                        previousRecordDisplay = prior?.let { formatBestSummary(it, preferredUnit) },
+                        improvementLabel = improvement,
+                        sessionId = best.sessionId,
+                    ),
+                )
+            }
+        }
+
+        return records.sortedWith(
+            compareByDescending<PersonalRecordComparisonItem> { it.previousRecordDisplay != null }
+                .thenByDescending { it.sessionId }
+                .thenBy { it.exerciseName },
         )
     }
 
@@ -302,7 +483,7 @@ object ProgressiveOverloadAndHistoryCalculators {
         allSessions: List<WorkoutSessionRecord>,
     ): List<CalendarDayCell> {
         val firstDay = TrainingDate(year, month, 1)
-        val leadingBlanks = firstDay.dayOfWeek() - 1 // Monday=1 -> 0 blanks, Sunday=7 -> 6 blanks
+        val leadingBlanks = firstDay.dayOfWeek() - 1
         val daysInMonth = TrainingDate.daysInMonth(year, month)
         val sessionsByDate = allSessions
             .filter { it.scheduledDate.year == year && it.scheduledDate.month == month }
@@ -356,12 +537,47 @@ object ProgressiveOverloadAndHistoryCalculators {
      */
     fun calculateMuscleGroupDistribution(
         allSessions: List<WorkoutSessionRecord>,
-    ): List<MuscleDistributionItem> {
-        val completed = allSessions.filter { it.status == SessionStatus.COMPLETED }
-        if (completed.isEmpty()) return emptyList()
+    ): List<MuscleDistributionItem> =
+        calculateMuscleGroupProgression(
+            allSessions = allSessions,
+            range = ProgressTimeRange.ALL_TIME,
+            today = null,
+        ).trainedMuscles
+
+    /**
+     * TRAINING 2.1 Anatomical Muscle-Group Progression & Neglected Muscles Report:
+     * Computes weekly frequency, total working sets, and highlights major anatomical groups
+     * (Chest, Back, Shoulders, Arms, Legs, Core) that received zero completed sets in the window.
+     */
+    fun calculateMuscleGroupProgression(
+        allSessions: List<WorkoutSessionRecord>,
+        range: ProgressTimeRange,
+        today: TrainingDate?,
+    ): MuscleProgressionReport {
+        val scopedSessions = if (today != null) {
+            filterSessionsByTimeRange(allSessions, range, today)
+        } else {
+            allSessions
+        }
+        val completed = scopedSessions.filter { it.status == SessionStatus.COMPLETED }
+        if (completed.isEmpty()) {
+            return MuscleProgressionReport(
+                trainedMuscles = emptyList(),
+                neglectedMuscles = PresetMuscleGroup.entries.map { it.name },
+                activeWeeksSpan = 0,
+            )
+        }
+
+        val activeWeeks = completed.map { it.scheduledDate.startOfIsoWeek() }.distinct().size.coerceAtLeast(1)
+        val divisorWeeks = when (range) {
+            ProgressTimeRange.WEEK -> 1.0
+            ProgressTimeRange.MONTH -> 4.0.coerceAtMost(activeWeeks.toDouble().coerceAtLeast(1.0))
+            else -> activeWeeks.toDouble()
+        }
 
         val setsByMuscle = linkedMapOf<String, Int>()
         val sessionsByMuscle = linkedMapOf<String, MutableSet<Long>>()
+        val coveredMajorGroups = linkedSetOf<String>()
 
         completed.forEach { session ->
             session.exerciseSnapshots.forEach { snap ->
@@ -370,22 +586,42 @@ object ProgressiveOverloadAndHistoryCalculators {
                 val key = snap.muscleGroup.trim().uppercase().ifBlank { "GENERAL" }
                 setsByMuscle[key] = (setsByMuscle[key] ?: 0) + loggedSets
                 sessionsByMuscle.getOrPut(key) { linkedSetOf() }.add(session.id)
+                resolveCanonicalMajorGroup(key)?.let { coveredMajorGroups.add(it) }
             }
         }
 
         val totalSets = setsByMuscle.values.sum()
-        if (totalSets <= 0) return emptyList()
+        if (totalSets <= 0) {
+            return MuscleProgressionReport(
+                trainedMuscles = emptyList(),
+                neglectedMuscles = PresetMuscleGroup.entries.map { it.name },
+                activeWeeksSpan = activeWeeks,
+            )
+        }
 
-        return setsByMuscle.entries
+        val trained = setsByMuscle.entries
             .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             .map { (muscle, sets) ->
+                val sessCount = sessionsByMuscle[muscle]?.size ?: 0
+                val weeklyFreq = round((sessCount.toDouble() / divisorWeeks) * 10.0) / 10.0
                 MuscleDistributionItem(
                     muscleGroup = muscle,
                     totalSets = sets,
-                    sessionCount = sessionsByMuscle[muscle]?.size ?: 0,
+                    sessionCount = sessCount,
                     shareFraction = (sets.toFloat() / totalSets.toFloat()).coerceIn(0f, 1f),
+                    weeklyFrequency = weeklyFreq,
                 )
             }
+
+        val neglected = PresetMuscleGroup.entries
+            .map { it.name }
+            .filter { it !in coveredMajorGroups }
+
+        return MuscleProgressionReport(
+            trainedMuscles = trained,
+            neglectedMuscles = neglected,
+            activeWeeksSpan = activeWeeks,
+        )
     }
 
     fun calculateTrainingFrequency(
@@ -406,12 +642,83 @@ object ProgressiveOverloadAndHistoryCalculators {
         val avg = completed.size.toDouble() / activeWeeks.toDouble()
         return TrainingFrequencySummary(
             sessionsLast7Days = last7,
-            avgSessionsPerActiveWeek = kotlin.math.round(avg * 10.0) / 10.0,
+            avgSessionsPerActiveWeek = round(avg * 10.0) / 10.0,
             totalCompletedSessions = completed.size,
         )
     }
 
-    private fun epley1Rm(weight: Double, reps: Int): Double =
+    private fun collectExerciseSessionBests(
+        allSessions: List<WorkoutSessionRecord>,
+        preferredUnit: WeightUnit,
+    ): Map<String, List<ExerciseSessionBest>> {
+        val completed = allSessions
+            .filter { it.status == SessionStatus.COMPLETED }
+            .sortedBy { it.completedAtMillis ?: it.startedAtMillis }
+
+        val historyByExercise = linkedMapOf<String, MutableList<ExerciseSessionBest>>()
+
+        completed.forEach { session ->
+            val ts = session.completedAtMillis ?: session.startedAtMillis
+            session.exerciseSnapshots.forEach { snap ->
+                if (snap.completedSets.isEmpty() || snap.isSkipped) return@forEach
+
+                val weightedSets = snap.completedSets.filter {
+                    it.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && (it.weight ?: 0.0) > 0.0 && it.reps > 0
+                }
+                if (weightedSets.isNotEmpty()) {
+                    val bestSet = weightedSets.maxWith(
+                        compareBy<com.example.domain.model.CompletedSetRecord> { set ->
+                            val w = convertWeight(set.weight ?: 0.0, set.weightUnit, preferredUnit)
+                            epley1Rm(w, set.reps)
+                        }.thenBy { set ->
+                            convertWeight(set.weight ?: 0.0, set.weightUnit, preferredUnit)
+                        }.thenBy { it.reps },
+                    )
+                    val convertedW = convertWeight(bestSet.weight ?: 0.0, bestSet.weightUnit, preferredUnit)
+                    historyByExercise.getOrPut(snap.exerciseName) { mutableListOf() }.add(
+                        ExerciseSessionBest(
+                            sessionId = session.id,
+                            date = session.scheduledDate,
+                            timestampMillis = ts,
+                            muscleGroup = snap.muscleGroup,
+                            isWeighted = true,
+                            topWeightConverted = convertedW,
+                            repsAtTopSet = bestSet.reps,
+                            estimated1Rm = epley1Rm(convertedW, bestSet.reps),
+                            hasExplicitPrFlag = snap.completedSets.any { it.isPersonalRecord },
+                        ),
+                    )
+                } else {
+                    val bestBw = snap.completedSets.maxByOrNull { it.reps } ?: return@forEach
+                    historyByExercise.getOrPut(snap.exerciseName) { mutableListOf() }.add(
+                        ExerciseSessionBest(
+                            sessionId = session.id,
+                            date = session.scheduledDate,
+                            timestampMillis = ts,
+                            muscleGroup = snap.muscleGroup,
+                            isWeighted = false,
+                            topWeightConverted = null,
+                            repsAtTopSet = bestBw.reps,
+                            estimated1Rm = null,
+                            hasExplicitPrFlag = snap.completedSets.any { it.isPersonalRecord },
+                        ),
+                    )
+                }
+            }
+        }
+        return historyByExercise
+    }
+
+    private fun resolveCanonicalMajorGroup(token: String): String? {
+        val upper = token.trim().uppercase()
+        PresetMuscleGroup.entries.firstOrNull { it.name == upper }?.let { return it.name }
+        PresetMuscleSubgroup.entries.firstOrNull {
+            it.displayName.equals(upper, ignoreCase = true) || it.name.equals(upper, ignoreCase = true)
+        }?.let { return it.parent.name }
+        return null
+    }
+
+    fun epley1Rm(weight: Double, reps: Int): Double =
         if (reps <= 1) weight else weight * (1.0 + reps / 30.0)
 
     private fun formatBestSummary(entry: ExerciseSessionBest, unit: WeightUnit): String =
@@ -428,7 +735,7 @@ object ProgressiveOverloadAndHistoryCalculators {
     }
 
     fun formatWeight(value: Double): String {
-        val rounded = kotlin.math.round(value * 10.0) / 10.0
+        val rounded = round(value * 10.0) / 10.0
         return if (rounded % 1.0 == 0.0) {
             rounded.toInt().toString()
         } else {

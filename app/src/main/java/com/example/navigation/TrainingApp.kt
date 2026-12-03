@@ -29,18 +29,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Insights
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Insights
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -52,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,7 +79,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.core.designsystem.CanvasAtmosphereMood
 import com.example.core.designsystem.EditorialDivider
+import com.example.core.designsystem.EditorialLivingCanvasBackground
+import com.example.core.designsystem.FloatingAuthSuccessBanner
 import com.example.core.designsystem.TrainingMotion
 import com.example.core.designsystem.pressableScale
 import com.example.core.time.ClockProvider
@@ -93,15 +98,18 @@ import com.example.feature.destinations.PlansDestinationScreen
 import com.example.feature.destinations.ProfileDestinationScreen
 import com.example.feature.destinations.ProgressDestinationScreen
 import com.example.feature.destinations.SessionDetailScreen
+import com.example.feature.destinations.WorkoutLogDestinationScreen
 import com.example.feature.home.HomeDashboardScreen
 import com.example.feature.home.HomeNavigationEvent
 import com.example.feature.home.HomeViewModel
 import com.example.ui.theme.TrainingTheme
+import kotlinx.coroutines.delay
 
 object TrainingRoutes {
     const val HOME = "home"
     const val EXPLORE = "explore"
     const val PLANS = "plans"
+    const val WORKOUT_LOG = "workout_log"
     const val PROGRESS = "progress"
     const val PROFILE = "profile"
     const val ACTIVE_WORKOUT = "active_workout/{sessionId}"
@@ -126,10 +134,10 @@ enum class TopLevelDestination(
     val testTag: String,
 ) {
     HOME(TrainingRoutes.HOME, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_tab_home"),
-    EXPLORE(TrainingRoutes.EXPLORE, R.string.nav_explore, Icons.Filled.Explore, Icons.Outlined.Explore, "nav_tab_explore"),
     PLANS(TrainingRoutes.PLANS, R.string.nav_plans, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_tab_plans"),
+    LOG(TrainingRoutes.WORKOUT_LOG, R.string.nav_log, Icons.Filled.FitnessCenter, Icons.Outlined.FitnessCenter, "nav_tab_log"),
     PROGRESS(TrainingRoutes.PROGRESS, R.string.nav_progress, Icons.Filled.Insights, Icons.Outlined.Insights, "nav_tab_progress"),
-    PROFILE(TrainingRoutes.PROFILE, R.string.nav_profile, Icons.Filled.Person, Icons.Outlined.Person, "nav_tab_profile"),
+    EXPLORE(TrainingRoutes.EXPLORE, R.string.nav_explore, Icons.Filled.Explore, Icons.Outlined.Explore, "nav_tab_explore"),
 }
 
 /**
@@ -148,29 +156,61 @@ fun TrainingApp(
         runCatching { repository.initializeIfNeeded() }
     }
 
+    val appScope = rememberCoroutineScope()
+    var authWelcomeToast by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(authWelcomeToast) {
+        if (authWelcomeToast != null) {
+            delay(4_200L)
+            authWelcomeToast = null
+        }
+    }
+
     val userProfile by repository.observeUserProfile().collectAsStateWithLifecycle(initialValue = null)
     val activeProfile = userProfile
 
     if (activeProfile == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.background),
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            EditorialLivingCanvasBackground(
+                mood = CanvasAtmosphereMood.FORGE,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
         return
     }
 
     if (!activeProfile.isLoggedIn) {
-        AuthScreen(repository = repository)
+        AuthScreen(
+            repository = repository,
+            coroutineScope = appScope,
+            onAuthSuccess = { title, subtitle ->
+                authWelcomeToast = title to subtitle
+            },
+        )
         return
     }
 
     if (!activeProfile.onboardingCompleted) {
-        OnboardingSetupScreen(
-            repository = repository,
-            initialDisplayName = activeProfile.displayName,
-            email = activeProfile.email,
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            EditorialLivingCanvasBackground(
+                mood = CanvasAtmosphereMood.FORGE,
+                modifier = Modifier.matchParentSize(),
+            )
+            OnboardingSetupScreen(
+                repository = repository,
+                initialDisplayName = activeProfile.displayName,
+                email = activeProfile.email,
+            )
+            FloatingAuthSuccessBanner(
+                visible = authWelcomeToast != null,
+                title = authWelcomeToast?.first.orEmpty(),
+                subtitle = authWelcomeToast?.second.orEmpty(),
+                onDismiss = { authWelcomeToast = null },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .widthIn(max = 560.dp),
+            )
+        }
         return
     }
 
@@ -189,7 +229,8 @@ fun TrainingApp(
     val currentDestination = navBackStackEntry?.destination
     val currentRoute = currentDestination?.route
 
-    val showTopLevelChrome = currentRoute in TopLevelDestination.entries.map { it.route }
+    val showTopLevelChrome = currentRoute in TopLevelDestination.entries.map { it.route } ||
+        currentRoute == TrainingRoutes.PROFILE
     val applyTopStatusBarInset = showTopLevelChrome && currentRoute != TrainingRoutes.HOME
 
     fun navigateTopLevel(route: String) {
@@ -239,12 +280,25 @@ fun TrainingApp(
         }
     }
 
+    val canvasMood = when (currentRoute) {
+        TrainingRoutes.HOME -> CanvasAtmosphereMood.FORGE
+        TrainingRoutes.PLANS -> CanvasAtmosphereMood.ARCHITECT
+        TrainingRoutes.WORKOUT_LOG, TrainingRoutes.ACTIVE_WORKOUT -> CanvasAtmosphereMood.ARENA
+        TrainingRoutes.PROGRESS, TrainingRoutes.SESSION_DETAIL -> CanvasAtmosphereMood.TELEMETRY
+        TrainingRoutes.EXPLORE, TrainingRoutes.EXERCISE_DETAIL -> CanvasAtmosphereMood.STUDIO
+        TrainingRoutes.PROFILE -> CanvasAtmosphereMood.DOSSIER
+        else -> CanvasAtmosphereMood.FORGE
+    }
+
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background),
+        modifier = Modifier.fillMaxSize(),
     ) {
         val useNavigationRail = maxWidth >= 680.dp
+
+        EditorialLivingCanvasBackground(
+            mood = canvasMood,
+            modifier = Modifier.matchParentSize(),
+        )
 
         Row(modifier = Modifier.fillMaxSize()) {
             if (useNavigationRail && showTopLevelChrome) {
@@ -263,7 +317,7 @@ fun TrainingApp(
 
             Scaffold(
                 modifier = Modifier.weight(1f),
-                containerColor = colors.background,
+                containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 bottomBar = {
@@ -337,11 +391,32 @@ fun TrainingApp(
                     composable(TrainingRoutes.PLANS) {
                         PlansDestinationScreen(
                             repository = repository,
+                            clock = clock,
                             onPlanCreatedReturnHome = { navigateTopLevel(TrainingRoutes.HOME) },
                             onBrowseExercisesForDay = { dayId, primaryMuscle ->
                                 exploreTargetDayId = dayId
                                 exploreMuscleFilter = primaryMuscle
                                 navigateTopLevel(TrainingRoutes.EXPLORE)
+                            },
+                            onOpenProfile = { navigateTopLevel(TrainingRoutes.PROFILE) },
+                        )
+                    }
+
+                    composable(TrainingRoutes.WORKOUT_LOG) {
+                        WorkoutLogDestinationScreen(
+                            repository = repository,
+                            clock = clock,
+                            onNavigateHome = { navigateTopLevel(TrainingRoutes.HOME) },
+                            onOpenPlans = { navigateTopLevel(TrainingRoutes.PLANS) },
+                            onOpenProgress = {
+                                progressMetricFocus = "history"
+                                navigateTopLevel(TrainingRoutes.PROGRESS)
+                            },
+                            onOpenProfile = { navigateTopLevel(TrainingRoutes.PROFILE) },
+                            onOpenSessionDetail = { sessionId ->
+                                navController.navigate(TrainingRoutes.sessionDetail(sessionId)) {
+                                    launchSingleTop = true
+                                }
                             },
                         )
                     }
@@ -354,6 +429,7 @@ fun TrainingApp(
                             onOpenSessionDetail = { sessionId ->
                                 navController.navigate(TrainingRoutes.sessionDetail(sessionId))
                             },
+                            onOpenProfile = { navigateTopLevel(TrainingRoutes.PROFILE) },
                         )
                     }
 
@@ -443,6 +519,18 @@ fun TrainingApp(
                 }
             }
         }
+
+        FloatingAuthSuccessBanner(
+            visible = authWelcomeToast != null,
+            title = authWelcomeToast?.first.orEmpty(),
+            subtitle = authWelcomeToast?.second.orEmpty(),
+            onDismiss = { authWelcomeToast = null },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (useNavigationRail) 16.dp else 84.dp)
+                .widthIn(max = 560.dp),
+        )
     }
 }
 
@@ -458,7 +546,7 @@ private fun TrainingEditorialBottomBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.secondarySurface.copy(alpha = 0.97f))
+            .background(colors.secondarySurface.copy(alpha = 0.90f))
             .navigationBarsPadding()
             .testTag("training_bottom_navigation"),
     ) {

@@ -89,8 +89,7 @@ fun HomeDashboardScreen(
 
     Box(
         modifier = modifier
-            .fillMaxSize()
-            .background(colors.background),
+            .fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
         when (uiState) {
@@ -203,15 +202,15 @@ fun HomeDashboardScreen(
                         )
                     }
 
-                    // Section B — Curated Motivational Quote Carousel (3s infinite loop, photo-free)
+                    // Section B — Borderless Immersive Motivational Quote Canvas (3s infinite loop)
                     item(key = "section_quotes") {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         MotivationalQuoteCarousel()
                     }
 
                     // Section C — Today's Workout Status & Action
                     item(key = "section_today_hero") {
-                        Spacer(modifier = Modifier.height(18.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         TodayWorkoutHeroSection(
                             heroState = uiState.heroState,
                             startButtonState = uiState.startButtonState,

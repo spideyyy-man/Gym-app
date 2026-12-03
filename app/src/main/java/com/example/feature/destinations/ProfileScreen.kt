@@ -63,10 +63,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.core.designsystem.ActionButtonState
 import com.example.core.designsystem.EditorialDivider
+import com.example.core.designsystem.EditorialScreenHeroBanner
 import com.example.core.designsystem.EditorialSectionHeader
 import com.example.core.designsystem.EditorialStatusTag
+import com.example.core.designsystem.KineticSlidingSegmentedBar
 import com.example.core.designsystem.TrainingMotion
 import com.example.core.designsystem.TrainingPrimaryButton
 import com.example.core.designsystem.TrainingSecondaryButton
@@ -495,82 +498,83 @@ fun ProfileDestinationScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                // Athlete Masthead + Lifetime Telemetry Strip
+                // Cinematic Athlete Masthead + Lifetime Telemetry Strip
                 item(key = "profile_masthead") {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        EditorialSectionHeader(eyebrow = "ATHLETE DOSSIER")
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
+                    EditorialScreenHeroBanner(
+                        imageRes = R.drawable.img_auth_signup_pulse_1796211062661,
+                        eyebrow = "ATHLETE DOSSIER",
+                        title = displayName,
+                        minHeight = 156.dp,
+                        badgeContent = {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(62.dp)
+                                    .size(56.dp)
                                     .clip(CircleShape)
                                     .background(colors.accent)
                                     .border(2.dp, colors.accentGlow, CircleShape),
                             ) {
                                 Text(
                                     text = initials,
-                                    style = MaterialTheme.typography.headlineLarge,
+                                    style = MaterialTheme.typography.headlineMedium,
                                     color = colors.onAccent,
                                 )
                             }
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = displayName,
-                                    style = MaterialTheme.typography.displayMedium,
-                                    color = colors.primaryText,
-                                )
-                                val userEmail = profile?.email.orEmpty()
-                                if (userEmail.isNotBlank()) {
-                                    Text(
-                                        text = userEmail,
-                                        style = TrainingMonoStyles.microCaption,
-                                        color = colors.secondaryText,
-                                        modifier = Modifier.testTag("profile_email_text"),
+                        },
+                        bottomSlot = {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val userEmail = profile?.email.orEmpty()
+                                    if (userEmail.isNotBlank()) {
+                                        Text(
+                                            text = userEmail,
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.secondaryText,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("profile_email_text"),
+                                        )
+                                    }
+                                    EditorialStatusTag(
+                                        label = if (profile?.isSampleDataActive == true) "SAMPLE BLOCK ACTIVE" else "LOCAL STORAGE",
+                                        containerColor = colors.elevatedSurface.copy(alpha = 0.86f),
+                                        contentColor = colors.accent,
                                     )
-                                    Spacer(modifier = Modifier.height(6.dp))
                                 }
-                                EditorialStatusTag(
-                                    label = if (profile?.isSampleDataActive == true) "SAMPLE BLOCK ACTIVE" else "LOCAL STORAGE",
-                                    containerColor = colors.elevatedSurface,
-                                    contentColor = colors.secondaryText,
-                                )
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(colors.background.copy(alpha = 0.72f))
+                                        .border(1.dp, colors.divider, RoundedCornerShape(16.dp))
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    ProfileKpi(
+                                        label = "SESSIONS",
+                                        value = completedSessions.size.toString(),
+                                        unit = "COMPLETED",
+                                    )
+                                    ProfileKpi(
+                                        label = "SETS LOGGED",
+                                        value = numberFormat.format(lifetimeSets),
+                                        unit = "LIFETIME",
+                                        accent = lifetimeSets > 0,
+                                    )
+                                    ProfileKpi(
+                                        label = "RECORDS",
+                                        value = lifetimePrCount.toString(),
+                                        unit = "PR SETS",
+                                    )
+                                }
                             }
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(colors.secondarySurface)
-                                .padding(horizontal = 18.dp, vertical = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            ProfileKpi(
-                                label = "SESSIONS",
-                                value = completedSessions.size.toString(),
-                                unit = "COMPLETED",
-                            )
-                            ProfileKpi(
-                                label = "SETS LOGGED",
-                                value = numberFormat.format(lifetimeSets),
-                                unit = "LIFETIME",
-                                accent = lifetimeSets > 0,
-                            )
-                            ProfileKpi(
-                                label = "RECORDS",
-                                value = lifetimePrCount.toString(),
-                                unit = "PR SETS",
-                            )
-                        }
-                    }
+                        },
+                    )
                 }
 
                 // Athlete Preferences
@@ -639,54 +643,17 @@ fun ProfileDestinationScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.secondarySurface)
-                                    .padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                val reducedMotion = TrainingTheme.reducedMotion
-                                val haptic = LocalHapticFeedback.current
-                                WeightUnit.entries.forEach { unit ->
-                                    val selected = preferredUnit == unit
-                                    val interactionSource = remember { MutableInteractionSource() }
-                                    val pillBg by animateColorAsState(
-                                        targetValue = if (selected) colors.accent else colors.secondarySurface,
-                                        animationSpec = TrainingMotion.microTween(reducedMotion),
-                                        label = "unit_pill_bg_${unit.name}",
-                                    )
-                                    val pillText by animateColorAsState(
-                                        targetValue = if (selected) colors.onAccent else colors.secondaryText,
-                                        animationSpec = TrainingMotion.microTween(reducedMotion),
-                                        label = "unit_pill_text_${unit.name}",
-                                    )
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .defaultMinSize(minWidth = 52.dp, minHeight = 48.dp)
-                                            .pressableScale(interactionSource, pressedScale = 0.90f, pressDepthDp = 1.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(pillBg)
-                                            .clickable(
-                                                interactionSource = interactionSource,
-                                                indication = LocalIndication.current,
-                                                onClick = {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    scope.launch { repository.updatePreferredUnit(unit) }
-                                                },
-                                            )
-                                            .padding(horizontal = 14.dp)
-                                            .testTag("unit_toggle_${unit.name}"),
-                                    ) {
-                                        Text(
-                                            text = unit.label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = pillText,
-                                        )
-                                    }
-                                }
-                            }
+                            KineticSlidingSegmentedBar(
+                                options = WeightUnit.entries,
+                                selectedOption = preferredUnit,
+                                labelOf = { it.label },
+                                testTagOf = { "unit_toggle_${it.name}" },
+                                onSelect = { unit ->
+                                    scope.launch { repository.updatePreferredUnit(unit) }
+                                },
+                                height = 46.dp,
+                                modifier = Modifier.width(132.dp),
+                            )
                         }
                     }
                 }

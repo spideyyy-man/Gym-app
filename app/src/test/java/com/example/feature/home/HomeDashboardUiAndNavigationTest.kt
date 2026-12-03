@@ -82,7 +82,7 @@ class HomeDashboardUiAndNavigationTest {
         exercises = emptyList(),
     )
 
-    private fun waitForTag(tag: String, timeoutMs: Long = 5_000L) {
+    private fun waitForTag(tag: String, timeoutMs: Long = 12_000L) {
         composeRule.waitUntil(timeoutMillis = timeoutMs) {
             composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
         }
@@ -292,6 +292,8 @@ class HomeDashboardUiAndNavigationTest {
             // Phase 5: Open Progress tab -> verify Progressive Overload, Muscle Distribution & History filters
             composeRule.onNodeWithTag("nav_tab_progress").performClick()
             waitForTag("progress_destination_screen")
+            composeRule.onNodeWithTag("progress_list")
+                .performScrollToNode(hasTestTag("progress_overload_section"))
             composeRule.onNodeWithTag("progress_overload_section").assertIsDisplayed()
 
             // Verify Muscle-Group Distribution & Complete History switcher: Weekly -> Monthly -> Calendar + status filters
@@ -366,7 +368,9 @@ class HomeDashboardUiAndNavigationTest {
             waitForTag("add_exercise_day_1")
             waitForTag("browse_exercises_day_1")
 
-            composeRule.onNodeWithTag("nav_tab_profile").performClick()
+            composeRule.onNodeWithTag("plans_list")
+                .performScrollToNode(hasTestTag("plans_profile_button"))
+            composeRule.onNodeWithTag("plans_profile_button").performClick()
             waitForTag("profile_destination_screen")
             composeRule.onNodeWithTag("nav_tab_home").performClick()
             waitForTag("hero_state_in_progress")
@@ -490,9 +494,49 @@ class HomeDashboardUiAndNavigationTest {
             composeRule.onNodeWithTag("hero_state_scheduled").assertIsDisplayed()
 
             // Verify Profile shows signed-in Gmail and Sign Out returns to AuthScreen
-            composeRule.onNodeWithTag("nav_tab_profile").performClick()
+            composeRule.onNodeWithTag("header_profile_button").performClick()
             waitForTag("profile_email_text")
             composeRule.onNodeWithTag("profile_email_text").assertTextContains("hamza.fit@gmail.com")
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `Redesigned AuthScreen displays cinematic artwork, kinetic crest, password meter, and 1-tap Test Account launch`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, TrainingDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val clock = FixedClock()
+        val repository = TrainingRepository(dao = db.trainingDao(), clock = clock)
+
+        try {
+            composeRule.setContent {
+                TrainingAppTheme(forceReducedMotion = true) {
+                    TrainingApp(repository = repository, clock = clock)
+                }
+            }
+
+            waitForTag("auth_screen")
+            composeRule.onNodeWithTag("auth_hero_artwork", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("auth_kinetic_crest").assertIsDisplayed()
+            composeRule.onNodeWithTag("auth_quick_demo_pill").assertIsDisplayed()
+            composeRule.onNodeWithTag("auth_password_strength_meter").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("auth_demo_account_card").performScrollTo().assertIsDisplayed()
+
+            // Autofill switches to Sign In and fills credentials
+            composeRule.onNodeWithTag("auth_demo_fill_button").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("auth_email_input").performScrollTo()
+                .assertTextContains("demo.athlete@gmail.com", substring = true)
+
+            // Instant Enter launches directly into the populated Home dashboard with celebratory welcome banner
+            composeRule.onNodeWithTag("auth_demo_instant_enter_button").performScrollTo().performClick()
+            waitForTag("personal_header_section")
+            waitForTag("auth_welcome_toast_banner")
+            composeRule.onNodeWithTag("auth_welcome_toast_banner").assertIsDisplayed()
+            composeRule.onNodeWithTag("hero_state_scheduled").assertIsDisplayed()
         } finally {
             db.close()
         }

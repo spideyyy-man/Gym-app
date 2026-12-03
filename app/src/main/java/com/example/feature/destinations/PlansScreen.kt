@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -40,6 +42,8 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -73,40 +77,54 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.core.designsystem.ActionButtonState
 import com.example.core.designsystem.EditorialDivider
+import com.example.core.designsystem.EditorialScreenHeroBanner
 import com.example.core.designsystem.EditorialSectionHeader
 import com.example.core.designsystem.EditorialStatusTag
+import com.example.core.designsystem.KineticSlidingSegmentedBar
 import com.example.core.designsystem.TrainingMotion
 import com.example.core.designsystem.TrainingPrimaryButton
 import com.example.core.designsystem.TrainingSecondaryButton
 import com.example.core.designsystem.TrainingTactileIconButton
 import com.example.core.designsystem.pressableScale
+import com.example.core.time.ClockProvider
+import com.example.core.time.TrainingDate
 import com.example.data.local.ExerciseLoadType
 import com.example.data.local.WeightUnit
 import com.example.data.repository.TrainingRepository
 import com.example.domain.model.ExerciseReferenceCatalog
 import com.example.domain.model.PlannedExercise
 import com.example.domain.model.PresetMuscleGroup
+import com.example.domain.model.PresetMuscleSubgroup
 import com.example.domain.model.WorkoutDayPlan
+import com.example.domain.usecase.TrainingDashboardCalculators
 import com.example.ui.theme.TrainingMonoStyles
 import com.example.ui.theme.TrainingTheme
 import kotlinx.coroutines.launch
 
+private enum class PlanScheduleScope {
+    SPECIFIC_WEEK,
+    TEMPLATE,
+}
+
 /**
- * TRAINING 2.0 Muscle-Group-First Workout Planner.
+ * TRAINING 2.1 Flexible Anatomical Muscle-Group Planner with Week-Specific Overrides.
  *
- * - Multi-plan switcher strip + "+ NEW PLAN" modal (Build From Scratch + Recommended Templates).
- * - Visual Anatomical Muscle Group assignment per day (6 preset major groups + inline custom muscle authoring).
- * - Reorder days (Move Up/Down), Duplicate Day, Browse Exercises pre-filtered by day's assigned muscles.
- * - Inline exercise prescription editing (sets, reps, weight, rest seconds), exercise reordering, and Undo removal.
- * - Strict Planned vs. Actual separation: modifying any plan never alters completed session snapshots.
+ * - Primary creation flow: CREATE SCHEDULE -> ASSIGN ANATOMICAL MUSCLES TO MON..SUN -> SAVE
+ *   (no forced exercise selection upfront).
+ * - Switch cleanly between SPECIFIC WEEK (e.g., Week 1 vs Week 2) and REUSABLE TEMPLATE:
+ *   editing Monday or Tuesday for Week 2 NEVER changes Week 1, the reusable template, or historical logs.
+ * - After assigning muscles to a day, pick exercises via Visual Cards, Muscle-Filtered Dropdown, or Custom.
  */
 @Composable
 fun PlansDestinationScreen(
     repository: TrainingRepository,
+    clock: ClockProvider,
     onPlanCreatedReturnHome: () -> Unit,
     onBrowseExercisesForDay: (dayId: Long, primaryMuscleFilter: String?) -> Unit = { _, _ -> },
+    onOpenProfile: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = TrainingTheme.colors
@@ -116,16 +134,25 @@ fun PlansDestinationScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val rawData by repository.dashboardDataFlow.collectAsStateWithLifecycle(initialValue = null)
 
+    val today = remember(clock) { clock.today() }
+    val currentWeekStart = remember(today) { today.startOfIsoWeek() }
+
+    var scheduleScope by rememberSaveable { mutableStateOf(PlanScheduleScope.SPECIFIC_WEEK) }
+    var selectedWeekStartIso by rememberSaveable { mutableStateOf(currentWeekStart.toIsoString()) }
+    val selectedWeekStart = remember(selectedWeekStartIso, currentWeekStart) {
+        TrainingDate.fromIsoStringOrNull(selectedWeekStartIso)?.startOfIsoWeek() ?: currentWeekStart
+    }
+
     var newPlanName by rememberSaveable { mutableStateOf("") }
-    var buildFromScratchInline by rememberSaveable { mutableStateOf(false) }
+    var buildFromScratchInline by rememberSaveable { mutableStateOf(true) }
     var selectedTemplate by remember { mutableStateOf(TrainingRepository.PlanTemplate.ATHLETIC_5) }
     var createButtonState by remember { mutableStateOf(ActionButtonState.IDLE) }
 
-    var expandedDayId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var expandedDayDow by rememberSaveable { mutableStateOf<Int?>(null) }
     var editingDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
     var addingExerciseToDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
     var duplicatingDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
-    var editingExercise by remember { mutableStateOf<PlannedExercise?>(null) }
+    var editingExercise by remember { mutableStateOf<Pair<WorkoutDayPlan, PlannedExercise>?>(null) }
     var showCreateNewPlanModal by rememberSaveable { mutableStateOf(false) }
     var showPlanReviewDialog by rememberSaveable { mutableStateOf(false) }
     var showDeletePlanConfirm by rememberSaveable { mutableStateOf(false) }
@@ -134,6 +161,7 @@ fun PlansDestinationScreen(
     val preferredUnit = rawData?.userProfile?.preferredUnit ?: WeightUnit.KG
     val customMuscles = rawData?.customMuscleGroups.orEmpty()
     val customExercises = rawData?.customExercises.orEmpty()
+    val weeklyOverrides = rawData?.weeklyOverrides.orEmpty()
     val allCatalogExercises = remember(customExercises) {
         ExerciseReferenceCatalog.presetExercises + customExercises
     }
@@ -144,14 +172,38 @@ fun PlansDestinationScreen(
     val archivedCount = remember(allPlans) { allPlans.count { it.isArchived } }
     val activePlan = rawData?.activePlan
 
+    val displayedDays: List<WorkoutDayPlan> = remember(activePlan, scheduleScope, selectedWeekStart, weeklyOverrides) {
+        if (activePlan == null) {
+            emptyList()
+        } else if (scheduleScope == PlanScheduleScope.SPECIFIC_WEEK) {
+            TrainingDashboardCalculators.resolveEffectiveWeekDays(
+                plan = activePlan,
+                weekStart = selectedWeekStart,
+                weeklyOverrides = weeklyOverrides,
+            )
+        } else {
+            activePlan.days
+        }
+    }
+
     val availableMuscles = remember(customMuscles) {
-        (PresetMuscleGroup.entries.map { it.name } + customMuscles.map { it.name.uppercase() }).distinct()
+        (
+            PresetMuscleGroup.entries.map { it.name } +
+                PresetMuscleSubgroup.entries.map { it.displayName.uppercase() } +
+                customMuscles.map { it.name.uppercase() }
+            ).distinct()
     }
 
     editingDay?.let { dayToEdit ->
+        val scopeLabel = if (scheduleScope == PlanScheduleScope.SPECIFIC_WEEK) {
+            "WEEK ${selectedWeekStart.weekRangeLabel()}"
+        } else {
+            "REUSABLE TEMPLATE"
+        }
         EditWorkoutDayDialog(
             day = dayToEdit,
             customMuscleGroups = customMuscles,
+            scopeBadgeLabel = scopeLabel,
             onDismiss = { editingDay = null },
             onCreateCustomMuscle = { newMuscle ->
                 scope.launch {
@@ -162,13 +214,26 @@ fun PlansDestinationScreen(
             onSave = { title, muscles, isRest ->
                 editingDay = null
                 scope.launch {
-                    repository.updateWorkoutDayPlan(
-                        workoutDayId = dayToEdit.id,
-                        newTitle = title,
-                        newMuscleGroups = muscles,
-                        isRestDay = isRest,
-                        estimatedDurationMinutes = if (isRest) null else dayToEdit.estimatedDurationMinutes ?: 50,
-                    )
+                    if (scheduleScope == PlanScheduleScope.SPECIFIC_WEEK && activePlan != null) {
+                        repository.saveWeekDayOverride(
+                            planId = activePlan.id,
+                            weekStart = selectedWeekStart,
+                            dayOfWeek = dayToEdit.dayOfWeek,
+                            title = title,
+                            muscleGroups = muscles,
+                            isRestDay = isRest,
+                            estimatedDurationMinutes = if (isRest) null else dayToEdit.estimatedDurationMinutes ?: 50,
+                        )
+                        snackbarHostState.showSnackbar("Saved for week ${selectedWeekStart.weekRangeLabel()}")
+                    } else {
+                        repository.updateWorkoutDayPlan(
+                            workoutDayId = dayToEdit.id,
+                            newTitle = title,
+                            newMuscleGroups = muscles,
+                            isRestDay = isRest,
+                            estimatedDurationMinutes = if (isRest) null else dayToEdit.estimatedDurationMinutes ?: 50,
+                        )
+                    }
                 }
             },
         )
@@ -185,18 +250,35 @@ fun PlansDestinationScreen(
                 addingExerciseToDay = null
                 scope.launch {
                     chosenList.forEach { ex ->
-                        repository.addPlannedExerciseToDay(
-                            workoutDayId = targetDay.id,
-                            name = ex.name,
-                            muscleGroup = ex.primaryGroup,
-                            targetSets = ex.defaultSets,
-                            targetReps = ex.defaultReps,
-                            loadType = ex.loadType,
-                            defaultWeight = ex.defaultWeightKg,
-                            weightUnit = preferredUnit,
-                            restSeconds = ex.defaultRestSeconds,
-                            catalogExerciseId = ex.id,
-                        )
+                        if (scheduleScope == PlanScheduleScope.SPECIFIC_WEEK && activePlan != null) {
+                            repository.addExerciseToWeekDayOverride(
+                                planId = activePlan.id,
+                                weekStart = selectedWeekStart,
+                                dayOfWeek = targetDay.dayOfWeek,
+                                name = ex.name,
+                                muscleGroup = ex.primaryGroup,
+                                targetSets = ex.defaultSets,
+                                targetReps = ex.defaultReps,
+                                loadType = ex.loadType,
+                                defaultWeight = ex.defaultWeightKg,
+                                weightUnit = preferredUnit,
+                                restSeconds = ex.defaultRestSeconds,
+                                catalogExerciseId = ex.id,
+                            )
+                        } else {
+                            repository.addPlannedExerciseToDay(
+                                workoutDayId = targetDay.id,
+                                name = ex.name,
+                                muscleGroup = ex.primaryGroup,
+                                targetSets = ex.defaultSets,
+                                targetReps = ex.defaultReps,
+                                loadType = ex.loadType,
+                                defaultWeight = ex.defaultWeightKg,
+                                weightUnit = preferredUnit,
+                                restSeconds = ex.defaultRestSeconds,
+                                catalogExerciseId = ex.id,
+                            )
+                        }
                     }
                     snackbarHostState.showSnackbar("Added ${chosenList.size} exercise(s) to ${targetDay.title}")
                 }
@@ -204,39 +286,68 @@ fun PlansDestinationScreen(
             onAdd = { name, muscle, sets, reps, restSec, loadType, defaultWeight, catalogId, notes ->
                 addingExerciseToDay = null
                 scope.launch {
-                    repository.addPlannedExerciseToDay(
-                        workoutDayId = targetDay.id,
-                        name = name,
-                        muscleGroup = muscle,
-                        targetSets = sets,
-                        targetReps = reps,
-                        loadType = loadType,
-                        defaultWeight = defaultWeight,
-                        weightUnit = preferredUnit,
-                        restSeconds = restSec,
-                        catalogExerciseId = catalogId,
-                        notes = notes,
-                    )
+                    if (scheduleScope == PlanScheduleScope.SPECIFIC_WEEK && activePlan != null) {
+                        repository.addExerciseToWeekDayOverride(
+                            planId = activePlan.id,
+                            weekStart = selectedWeekStart,
+                            dayOfWeek = targetDay.dayOfWeek,
+                            name = name,
+                            muscleGroup = muscle,
+                            targetSets = sets,
+                            targetReps = reps,
+                            loadType = loadType,
+                            defaultWeight = defaultWeight,
+                            weightUnit = preferredUnit,
+                            restSeconds = restSec,
+                            catalogExerciseId = catalogId,
+                            notes = notes,
+                        )
+                    } else {
+                        repository.addPlannedExerciseToDay(
+                            workoutDayId = targetDay.id,
+                            name = name,
+                            muscleGroup = muscle,
+                            targetSets = sets,
+                            targetReps = reps,
+                            loadType = loadType,
+                            defaultWeight = defaultWeight,
+                            weightUnit = preferredUnit,
+                            restSeconds = restSec,
+                            catalogExerciseId = catalogId,
+                            notes = notes,
+                        )
+                    }
                 }
             },
         )
     }
 
-    editingExercise?.let { exToEdit ->
+    editingExercise?.let { (ownerDay, exToEdit) ->
         EditExercisePrescriptionDialog(
             exercise = exToEdit,
             onDismiss = { editingExercise = null },
             onSave = { sets, reps, weight, restSec, notes ->
                 editingExercise = null
                 scope.launch {
-                    repository.updatePlannedExercise(
-                        exerciseId = exToEdit.id,
-                        targetSets = sets,
-                        targetReps = reps,
-                        defaultWeight = weight,
-                        restSeconds = restSec,
-                        notes = notes,
-                    )
+                    if (ownerDay.isWeekCustomized) {
+                        repository.updateWeekOverrideExercise(
+                            overrideExerciseId = exToEdit.id,
+                            targetSets = sets,
+                            targetReps = reps,
+                            defaultWeight = weight,
+                            restSeconds = restSec,
+                            notes = notes,
+                        )
+                    } else {
+                        repository.updatePlannedExercise(
+                            exerciseId = exToEdit.id,
+                            targetSets = sets,
+                            targetReps = reps,
+                            defaultWeight = weight,
+                            restSeconds = restSec,
+                            notes = notes,
+                        )
+                    }
                 }
             },
         )
@@ -304,7 +415,19 @@ fun PlansDestinationScreen(
 
     if (showCreateNewPlanModal) {
         CreateNewPlanDialog(
+            customMuscleGroups = customMuscles,
             onDismiss = { showCreateNewPlanModal = false },
+            onCreateMuscleSchedule = { name, specs ->
+                showCreateNewPlanModal = false
+                scope.launch {
+                    repository.createMuscleSchedulePlan(
+                        planName = name,
+                        description = "Flexible weekly anatomical muscle schedule.",
+                        daySpecs = specs,
+                    )
+                    snackbarHostState.showSnackbar("Saved muscle schedule: $name")
+                }
+            },
             onCreateFromScratch = { name ->
                 showCreateNewPlanModal = false
                 scope.launch {
@@ -349,75 +472,68 @@ fun PlansDestinationScreen(
             ) {
                 item(key = "plans_header") {
                     Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                EditorialSectionHeader(eyebrow = "WORKOUT PLANNER")
-                            }
-                            if (activePlan != null) {
-                                val newPlanInteraction = remember { MutableInteractionSource() }
-                                val isNewPlanPressed by newPlanInteraction.collectIsPressedAsState()
-                                val newPlanBorder by animateColorAsState(
-                                    targetValue = if (isNewPlanPressed) colors.accent else colors.accent.copy(alpha = 0.45f),
-                                    animationSpec = TrainingMotion.microTween(reducedMotion),
-                                    label = "new_plan_border",
-                                )
-                                Surface(
-                                    color = colors.accentSubtle,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, newPlanBorder),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .pressableScale(newPlanInteraction, pressedScale = 0.92f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable(
-                                            interactionSource = newPlanInteraction,
-                                            indication = LocalIndication.current,
-                                            role = Role.Button,
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                showCreateNewPlanModal = true
-                                            },
-                                        )
-                                        .testTag("plans_new_plan_button"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        EditorialScreenHeroBanner(
+                            imageRes = R.drawable.img_quote_gym_backdrop_1796199311622,
+                            eyebrow = "WORKOUT PLANNER",
+                            title = activePlan?.name ?: "CREATE TRAINING BLOCK",
+                            subtitle = activePlan?.description
+                                ?: "Choose a recommended anatomical template or build your 7-day plan completely from scratch.",
+                            titleTestTag = "plans_screen_title",
+                            minHeight = 132.dp,
+                            trailingActions = {
+                                if (activePlan != null) {
+                                    val newPlanInteraction = remember { MutableInteractionSource() }
+                                    val isNewPlanPressed by newPlanInteraction.collectIsPressedAsState()
+                                    val newPlanBorder by animateColorAsState(
+                                        targetValue = if (isNewPlanPressed) colors.accent else colors.accent.copy(alpha = 0.55f),
+                                        animationSpec = TrainingMotion.microTween(reducedMotion),
+                                        label = "new_plan_border",
+                                    )
+                                    Surface(
+                                        color = colors.accentSubtle,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, newPlanBorder),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .pressableScale(newPlanInteraction, pressedScale = 0.92f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(
+                                                interactionSource = newPlanInteraction,
+                                                indication = LocalIndication.current,
+                                                role = Role.Button,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    showCreateNewPlanModal = true
+                                                },
+                                            )
+                                            .testTag("plans_new_plan_button"),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Add,
-                                            contentDescription = "Create new workout plan",
-                                            tint = colors.accent,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Text(
-                                            text = "NEW PLAN",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.accent,
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Add,
+                                                contentDescription = "Create new workout plan",
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = "NEW PLAN",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.accent,
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = activePlan?.name ?: "CREATE TRAINING BLOCK",
-                            style = MaterialTheme.typography.displayMedium,
-                            color = colors.primaryText,
-                            modifier = Modifier.testTag("plans_screen_title"),
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = activePlan?.description
-                                ?: "Choose a recommended anatomical template or build your 7-day plan completely from scratch.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.secondaryText,
+                                TrainingTactileIconButton(
+                                    icon = Icons.Filled.Person,
+                                    contentDescription = "Open profile",
+                                    onClick = onOpenProfile,
+                                    modifier = Modifier.testTag("plans_profile_button"),
+                                )
+                            },
                         )
 
                         // Multi-plan switcher strip + Archived toggle
@@ -496,9 +612,10 @@ fun PlansDestinationScreen(
                         }
 
                         if (activePlan != null) {
-                            val trainCount = activePlan.days.count { !it.isRestDay }
-                            val restCount = activePlan.days.count { it.isRestDay }
-                            val incompleteCount = activePlan.incompleteTrainingDayCount
+                            val trainCount = displayedDays.count { !it.isRestDay }
+                            val restCount = displayedDays.count { it.isRestDay }
+                            val incompleteCount = displayedDays.count { it.isIncompleteTrainingDay }
+                            val customizedDaysCount = displayedDays.count { it.isWeekCustomized }
 
                             Spacer(modifier = Modifier.height(14.dp))
                             Row(
@@ -521,15 +638,220 @@ fun PlansDestinationScreen(
                                     containerColor = colors.elevatedSurface,
                                     contentColor = colors.secondaryText,
                                 )
+                                if (scheduleScope == PlanScheduleScope.SPECIFIC_WEEK && customizedDaysCount > 0) {
+                                    EditorialStatusTag(
+                                        label = "$customizedDaysCount WEEK CUSTOM",
+                                        containerColor = colors.accentSubtle,
+                                        contentColor = colors.accent,
+                                    )
+                                }
                             }
 
-                            // Incomplete training day warning banner
+                            // TRAINING 2.1 Week-Specific vs Reusable Template Scope Bar
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Surface(
+                                color = colors.secondarySurface,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, colors.divider),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    KineticSlidingSegmentedBar(
+                                        options = listOf(
+                                            PlanScheduleScope.SPECIFIC_WEEK,
+                                            PlanScheduleScope.TEMPLATE,
+                                        ),
+                                        selectedOption = scheduleScope,
+                                        labelOf = {
+                                            if (it == PlanScheduleScope.SPECIFIC_WEEK) "SPECIFIC WEEK" else "DEFAULT TEMPLATE"
+                                        },
+                                        testTagOf = {
+                                            if (it == PlanScheduleScope.SPECIFIC_WEEK) "plans_mode_week"
+                                            else "plans_mode_template"
+                                        },
+                                        onSelect = { scheduleScope = it },
+                                        height = 42.dp,
+                                    )
+
+                                    if (scheduleScope == PlanScheduleScope.SPECIFIC_WEEK) {
+                                        val isCurrentWeek = selectedWeekStart == currentWeekStart
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            TrainingTactileIconButton(
+                                                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                                contentDescription = "Previous week",
+                                                onClick = {
+                                                    selectedWeekStartIso = selectedWeekStart.minusDays(7).toIsoString()
+                                                },
+                                                modifier = Modifier.testTag("plans_prev_week_button"),
+                                            )
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text(
+                                                    text = selectedWeekStart.weekRangeLabel(),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = colors.primaryText,
+                                                    modifier = Modifier.testTag("plans_week_label"),
+                                                )
+                                                Text(
+                                                    text = if (isCurrentWeek) "THIS WEEK · EDITS APPLY ONLY TO THIS WEEK" else "WEEK SCHEDULE · ISOLATED FROM OTHER WEEKS",
+                                                    style = TrainingMonoStyles.microCaption,
+                                                    color = colors.accent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            TrainingTactileIconButton(
+                                                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                contentDescription = "Next week",
+                                                onClick = {
+                                                    selectedWeekStartIso = selectedWeekStart.plusDays(7).toIsoString()
+                                                },
+                                                modifier = Modifier.testTag("plans_next_week_button"),
+                                            )
+                                        }
+                                        if (!isCurrentWeek) {
+                                            TextButton(
+                                                onClick = { selectedWeekStartIso = currentWeekStart.toIsoString() },
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterHorizontally)
+                                                    .testTag("plans_jump_this_week_button"),
+                                            ) {
+                                                Text(
+                                                    text = "RETURN TO THIS WEEK",
+                                                    style = TrainingMonoStyles.microCaption,
+                                                    color = colors.accent,
+                                                )
+                                            }
+                                        }
+
+                                        // Quick Week-to-Week Copy Controls (clone split forward or pull prior week)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            val prevWeekStart = remember(selectedWeekStart) { selectedWeekStart.minusDays(7) }
+                                            val nextWeekStart = remember(selectedWeekStart) { selectedWeekStart.plusDays(7) }
+
+                                            Surface(
+                                                color = colors.background,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, colors.divider),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 40.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        val prevDays = TrainingDashboardCalculators.resolveEffectiveWeekDays(
+                                                            plan = activePlan,
+                                                            weekStart = prevWeekStart,
+                                                            weeklyOverrides = weeklyOverrides,
+                                                        )
+                                                        scope.launch {
+                                                            repository.copyWeekSchedule(
+                                                                planId = activePlan.id,
+                                                                sourceDays = prevDays,
+                                                                targetWeekStart = selectedWeekStart,
+                                                            )
+                                                            snackbarHostState.showSnackbar("Copied ${prevWeekStart.weekRangeLabel()} into this week")
+                                                        }
+                                                    }
+                                                    .testTag("plans_copy_prev_week_button"),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.ContentCopy,
+                                                        contentDescription = null,
+                                                        tint = colors.accent,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "COPY PREV WK",
+                                                        style = TrainingMonoStyles.microCaption,
+                                                        color = colors.primaryText,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+
+                                            Surface(
+                                                color = colors.background,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, colors.divider),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 40.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        scope.launch {
+                                                            repository.copyWeekSchedule(
+                                                                planId = activePlan.id,
+                                                                sourceDays = displayedDays,
+                                                                targetWeekStart = nextWeekStart,
+                                                            )
+                                                            selectedWeekStartIso = nextWeekStart.toIsoString()
+                                                            snackbarHostState.showSnackbar("Cloned schedule to ${nextWeekStart.weekRangeLabel()}")
+                                                        }
+                                                    }
+                                                    .testTag("plans_copy_next_week_button"),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.ContentCopy,
+                                                        contentDescription = null,
+                                                        tint = colors.accent,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "CLONE TO NEXT WK",
+                                                        style = TrainingMonoStyles.microCaption,
+                                                        color = colors.primaryText,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "Reusable default schedule used for all uncustomized weeks. Changing the template never alters completed workout logs.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.secondaryText,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Muscle-first informational banner (no harsh warning blocking creation)
                             if (incompleteCount > 0) {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Surface(
-                                    color = colors.warningSubtle,
+                                    color = colors.secondarySurface,
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.55f)),
+                                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("plans_incomplete_warning_banner"),
@@ -542,13 +864,13 @@ fun PlansDestinationScreen(
                                         Icon(
                                             imageVector = Icons.Filled.WarningAmber,
                                             contentDescription = null,
-                                            tint = colors.warning,
+                                            tint = colors.accent,
                                             modifier = Modifier.size(18.dp),
                                         )
                                         Text(
-                                            text = "$incompleteCount training day(s) have 0 exercises. Tap a day below to assign muscles & select exercises.",
+                                            text = "$incompleteCount day(s) have muscles assigned without exercises yet. Expand any day to pick exercises now or directly on the Log page.",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = colors.primaryText,
+                                            color = colors.secondaryText,
                                         )
                                     }
                                 }
@@ -800,8 +1122,8 @@ fun PlansDestinationScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(activePlan.days, key = { _, d -> d.id }) { dayIndex, day ->
-                        val isExpanded = expandedDayId == day.id
+                    itemsIndexed(displayedDays, key = { _, d -> "${scheduleScope.name}_${selectedWeekStartIso}_${d.dayOfWeek}" }) { dayIndex, day ->
+                        val isExpanded = expandedDayDow == day.dayOfWeek
                         val dowLabel = when (day.dayOfWeek) {
                             1 -> "MON"
                             2 -> "TUE"
@@ -815,12 +1137,12 @@ fun PlansDestinationScreen(
                         val chevronRotation by animateFloatAsState(
                             targetValue = if (isExpanded) 180f else 0f,
                             animationSpec = TrainingMotion.popSpring(reducedMotion),
-                            label = "day_chevron_rot_${day.id}",
+                            label = "day_chevron_rot_${day.dayOfWeek}",
                         )
                         val chevronTint by animateColorAsState(
                             targetValue = if (isExpanded) colors.accent else colors.mutedText,
                             animationSpec = TrainingMotion.microTween(reducedMotion),
-                            label = "day_chevron_tint_${day.id}",
+                            label = "day_chevron_tint_${day.dayOfWeek}",
                         )
 
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -833,7 +1155,7 @@ fun PlansDestinationScreen(
                                         indication = LocalIndication.current,
                                         onClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            expandedDayId = if (isExpanded) null else day.id
+                                            expandedDayDow = if (isExpanded) null else day.dayOfWeek
                                         },
                                     )
                                     .padding(horizontal = 20.dp, vertical = 16.dp)
@@ -854,7 +1176,7 @@ fun PlansDestinationScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             Text(
                                                 text = day.title.uppercase(),
@@ -864,6 +1186,14 @@ fun PlansDestinationScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
+                                            if (day.isWeekCustomized && scheduleScope == PlanScheduleScope.SPECIFIC_WEEK) {
+                                                EditorialStatusTag(
+                                                    label = "CUSTOM WEEK",
+                                                    containerColor = colors.accentSubtle,
+                                                    contentColor = colors.accent,
+                                                    modifier = Modifier.testTag("week_override_badge_${day.dayOfWeek}"),
+                                                )
+                                            }
                                             if (day.isIncompleteTrainingDay) {
                                                 EditorialStatusTag(
                                                     label = "0 EX",
@@ -876,12 +1206,14 @@ fun PlansDestinationScreen(
                                         Text(
                                             text = when {
                                                 day.isRestDay -> "REST & RECOVERY DAY"
-                                                day.isIncompleteTrainingDay -> "INCOMPLETE · TAP TO SELECT EXERCISES"
+                                                day.isIncompleteTrainingDay && day.muscleGroups.isNotEmpty() ->
+                                                    "${day.muscleGroups.joinToString(" + ")}  ·  TAP TO PICK EXERCISES"
+                                                day.isIncompleteTrainingDay -> "TAP EDIT TO ASSIGN MUSCLES"
                                                 day.muscleGroups.isEmpty() -> "${day.exercises.size} EXERCISES  ·  ASSIGN MUSCLES"
-                                                else -> "${day.exercises.size} EXERCISES  ·  ${day.muscleGroups.joinToString(", ")}"
+                                                else -> "${day.muscleGroups.joinToString(" + ")}  ·  ${day.exercises.size} EX"
                                             },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (day.isIncompleteTrainingDay) colors.warning else colors.secondaryText,
+                                            color = if (day.isIncompleteTrainingDay) colors.accent else colors.secondaryText,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -920,39 +1252,69 @@ fun PlansDestinationScreen(
                                         .padding(horizontal = 20.dp, vertical = 14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    // Day utility toolbar: Reorder Up/Down & Duplicate Day
+                                    // Day utility toolbar
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        DayUtilityChip(
-                                            label = "MOVE UP",
-                                            icon = Icons.Filled.ArrowUpward,
-                                            enabled = dayIndex > 0,
-                                            onClick = {
-                                                val prevDay = activePlan.days.getOrNull(dayIndex - 1) ?: return@DayUtilityChip
-                                                scope.launch { repository.swapPlanDays(day.id, prevDay.id) }
-                                            },
-                                            testTag = "swap_day_up_${day.dayOfWeek}",
-                                        )
-                                        DayUtilityChip(
-                                            label = "MOVE DOWN",
-                                            icon = Icons.Filled.ArrowDownward,
-                                            enabled = dayIndex < activePlan.days.lastIndex,
-                                            onClick = {
-                                                val nextDay = activePlan.days.getOrNull(dayIndex + 1) ?: return@DayUtilityChip
-                                                scope.launch { repository.swapPlanDays(day.id, nextDay.id) }
-                                            },
-                                            testTag = "swap_day_down_${day.dayOfWeek}",
-                                        )
-                                        DayUtilityChip(
-                                            label = "DUPLICATE",
-                                            icon = Icons.Filled.ContentCopy,
-                                            enabled = true,
-                                            onClick = { duplicatingDay = day },
-                                            testTag = "duplicate_day_button_${day.dayOfWeek}",
-                                        )
+                                        if (scheduleScope == PlanScheduleScope.SPECIFIC_WEEK) {
+                                            DayUtilityChip(
+                                                label = "EDIT MUSCLES",
+                                                icon = Icons.Filled.Edit,
+                                                enabled = true,
+                                                onClick = { editingDay = day },
+                                                testTag = "edit_week_muscles_${day.dayOfWeek}",
+                                            )
+                                            if (day.isWeekCustomized) {
+                                                DayUtilityChip(
+                                                    label = "RESET TO TEMPLATE",
+                                                    icon = Icons.Filled.RestartAlt,
+                                                    enabled = true,
+                                                    onClick = {
+                                                        scope.launch {
+                                                            repository.resetWeekDayToTemplate(
+                                                                planId = activePlan.id,
+                                                                weekStart = selectedWeekStart,
+                                                                dayOfWeek = day.dayOfWeek,
+                                                            )
+                                                            snackbarHostState.showSnackbar("Reset $dowLabel to default template")
+                                                        }
+                                                    },
+                                                    testTag = "reset_week_day_${day.dayOfWeek}",
+                                                )
+                                            }
+                                        } else {
+                                            DayUtilityChip(
+                                                label = "MOVE UP",
+                                                icon = Icons.Filled.ArrowUpward,
+                                                enabled = dayIndex > 0,
+                                                onClick = {
+                                                    val prevDay = activePlan.days.getOrNull(dayIndex - 1) ?: return@DayUtilityChip
+                                                    scope.launch { repository.swapPlanDays(day.id, prevDay.id) }
+                                                },
+                                                testTag = "swap_day_up_${day.dayOfWeek}",
+                                            )
+                                            DayUtilityChip(
+                                                label = "MOVE DOWN",
+                                                icon = Icons.Filled.ArrowDownward,
+                                                enabled = dayIndex < activePlan.days.lastIndex,
+                                                onClick = {
+                                                    val nextDay = activePlan.days.getOrNull(dayIndex + 1) ?: return@DayUtilityChip
+                                                    scope.launch { repository.swapPlanDays(day.id, nextDay.id) }
+                                                },
+                                                testTag = "swap_day_down_${day.dayOfWeek}",
+                                            )
+                                            DayUtilityChip(
+                                                label = "DUPLICATE",
+                                                icon = Icons.Filled.ContentCopy,
+                                                enabled = true,
+                                                onClick = { duplicatingDay = day },
+                                                testTag = "duplicate_day_button_${day.dayOfWeek}",
+                                            )
+                                        }
                                     }
 
                                     if (day.isRestDay) {
@@ -964,7 +1326,7 @@ fun PlansDestinationScreen(
                                     } else {
                                         if (day.exercises.isEmpty()) {
                                             Text(
-                                                text = "No exercises assigned yet. Browse the animated library or quick-add below.",
+                                                text = "Muscles configured — no exercises locked in yet. Select exercises below or right before starting on the Log page.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = colors.mutedText,
                                             )
@@ -989,7 +1351,7 @@ fun PlansDestinationScreen(
                                                             indication = LocalIndication.current,
                                                             onClick = {
                                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                editingExercise = ex
+                                                                editingExercise = day to ex
                                                             },
                                                         )
                                                         .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp)
@@ -1028,7 +1390,7 @@ fun PlansDestinationScreen(
                                                         }
                                                     }
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        if (exIdx > 0) {
+                                                        if (exIdx > 0 && !day.isWeekCustomized) {
                                                             TrainingTactileIconButton(
                                                                 icon = Icons.Filled.ArrowUpward,
                                                                 contentDescription = "Move ${ex.name} up",
@@ -1058,25 +1420,48 @@ fun PlansDestinationScreen(
                                                             showBorder = false,
                                                             onClick = {
                                                                 scope.launch {
-                                                                    repository.removePlannedExercise(ex.id)
+                                                                    if (day.isWeekCustomized) {
+                                                                        repository.removeWeekOverrideExercise(ex.id)
+                                                                    } else {
+                                                                        repository.removePlannedExercise(ex.id)
+                                                                    }
                                                                     val res = snackbarHostState.showSnackbar(
                                                                         message = "Removed ${ex.name}",
                                                                         actionLabel = "UNDO",
                                                                         duration = SnackbarDuration.Short,
                                                                     )
                                                                     if (res == SnackbarResult.ActionPerformed) {
-                                                                        repository.addPlannedExerciseToDay(
-                                                                            workoutDayId = day.id,
-                                                                            name = ex.name,
-                                                                            muscleGroup = ex.muscleGroup,
-                                                                            targetSets = ex.targetSets,
-                                                                            targetReps = ex.targetReps,
-                                                                            loadType = ex.loadType,
-                                                                            defaultWeight = ex.defaultWeight,
-                                                                            weightUnit = ex.weightUnit,
-                                                                            restSeconds = ex.restSeconds,
-                                                                            catalogExerciseId = ex.catalogExerciseId,
-                                                                        )
+                                                                        if (day.isWeekCustomized) {
+                                                                            repository.addExerciseToWeekDayOverride(
+                                                                                planId = activePlan.id,
+                                                                                weekStart = selectedWeekStart,
+                                                                                dayOfWeek = day.dayOfWeek,
+                                                                                name = ex.name,
+                                                                                muscleGroup = ex.muscleGroup,
+                                                                                targetSets = ex.targetSets,
+                                                                                targetReps = ex.targetReps,
+                                                                                loadType = ex.loadType,
+                                                                                defaultWeight = ex.defaultWeight,
+                                                                                weightUnit = ex.weightUnit,
+                                                                                restSeconds = ex.restSeconds,
+                                                                                catalogExerciseId = ex.catalogExerciseId,
+                                                                                notes = ex.notes,
+                                                                            )
+                                                                        } else {
+                                                                            repository.addPlannedExerciseToDay(
+                                                                                workoutDayId = day.id,
+                                                                                name = ex.name,
+                                                                                muscleGroup = ex.muscleGroup,
+                                                                                targetSets = ex.targetSets,
+                                                                                targetReps = ex.targetReps,
+                                                                                loadType = ex.loadType,
+                                                                                defaultWeight = ex.defaultWeight,
+                                                                                weightUnit = ex.weightUnit,
+                                                                                restSeconds = ex.restSeconds,
+                                                                                catalogExerciseId = ex.catalogExerciseId,
+                                                                                notes = ex.notes,
+                                                                            )
+                                                                        }
                                                                     }
                                                                 }
                                                             },
@@ -1104,7 +1489,7 @@ fun PlansDestinationScreen(
                                                     .testTag("browse_exercises_day_${day.dayOfWeek}"),
                                             )
                                             TrainingSecondaryButton(
-                                                text = "QUICK ADD",
+                                                text = "SELECT EXERCISES",
                                                 leadingIcon = Icons.Filled.Add,
                                                 onClick = { addingExerciseToDay = day },
                                                 modifier = Modifier

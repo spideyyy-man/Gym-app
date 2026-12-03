@@ -16,6 +16,8 @@ import com.example.data.local.TrainingBackupSerializer
 import com.example.data.local.TrainingDao
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.UserProfileEntity
+import com.example.data.local.WeeklyOverrideExerciseEntity
+import com.example.data.local.WeeklyScheduleOverrideEntity
 import com.example.data.local.WeightUnit
 import com.example.data.local.WorkoutDayEntity
 import com.example.data.local.WorkoutPlanEntity
@@ -23,6 +25,7 @@ import com.example.domain.model.AuthResult
 import com.example.domain.model.BackupRestoreResult
 import com.example.domain.model.CompletedSetRecord
 import com.example.domain.model.CustomMuscleGroup
+import com.example.domain.model.DayMuscleAssignmentSpec
 import com.example.domain.model.EquipmentCategory
 import com.example.domain.model.ExerciseAnimationPose
 import com.example.domain.model.ExerciseDefinition
@@ -35,6 +38,7 @@ import com.example.domain.model.PresetMuscleSubgroup
 import com.example.domain.model.SessionExerciseSnapshot
 import com.example.domain.model.StartWorkoutResult
 import com.example.domain.model.UserProfile
+import com.example.domain.model.WeeklyDayOverride
 import com.example.domain.model.WorkoutDayPlan
 import com.example.domain.model.WorkoutPlan
 import com.example.domain.model.WorkoutSessionRecord
@@ -52,6 +56,7 @@ data class DashboardRawData(
     val allPlans: List<WorkoutPlan> = emptyList(),
     val customMuscleGroups: List<CustomMuscleGroup> = emptyList(),
     val customExercises: List<ExerciseDefinition> = emptyList(),
+    val weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
 )
 
 /**
@@ -78,7 +83,38 @@ class TrainingRepository(
     fun observeUserProfile(): Flow<UserProfile?> =
         dao.observeUserProfile().map { entity -> entity?.toDomain() }
 
-    suspend fun hasAnyRegisteredAccount(): Boolean = dao.countAccountsSync() > 0
+    suspend fun hasAnyRegisteredAccount(): Boolean =
+        dao.countAccountsExcludingEmailSync(SampleDataSeeder.TEST_ACCOUNT_EMAIL) > 0
+
+    /**
+     * One-tap entry into the built-in offline Test Account (`demo.athlete@gmail.com` / `Train2026`),
+     * automatically populating 5 weeks of realistic randomized workout data, PRs, and schedule overrides.
+     */
+    suspend fun signInAsDemoTestAccount(regenerateRandomData: Boolean = false): AuthResult {
+        seeder.ensureDemoTestAccountExists()
+        val hasPlans = dao.countPlansSync() > 0
+        val hasSessions = dao.countSessionsSync() > 0
+        val currentProfile = dao.getUserProfileSync()
+        val shouldSeed = regenerateRandomData ||
+            !hasPlans ||
+            !hasSessions ||
+            currentProfile?.email != SampleDataSeeder.TEST_ACCOUNT_EMAIL
+
+        if (shouldSeed) {
+            seeder.seedRichDemoTestAccountData()
+        } else {
+            dao.upsertUserProfile(
+                currentProfile.copy(
+                    displayName = SampleDataSeeder.TEST_ACCOUNT_DISPLAY_NAME,
+                    email = SampleDataSeeder.TEST_ACCOUNT_EMAIL,
+                    isLoggedIn = true,
+                    onboardingCompleted = true,
+                    isSampleDataActive = true,
+                ),
+            )
+        }
+        return AuthResult.Success(needsOnboarding = false)
+    }
 
     /**
      * Registers a new local Gmail + Password account with salted PBKDF2-HMAC-SHA256 hashing.
@@ -103,9 +139,18 @@ class TrainingRepository(
         }
 
         val normalizedEmail = PasswordHasher.normalizeGmail(gmail)
+        if (normalizedEmail == SampleDataSeeder.TEST_ACCOUNT_EMAIL) {
+            return AuthResult.Error("This Gmail is reserved for the built-in Test Account. Sign in with it instead.")
+        }
         val existingAccount = dao.getAccountByEmailSync(normalizedEmail)
         if (existingAccount != null) {
             return AuthResult.Error("An account with this Gmail already exists. Sign in instead.")
+        }
+
+        // If user previously explored the built-in Test Account, clear sample data so personal account starts spotless
+        val currentProfileBefore = dao.getUserProfileSync()
+        if (currentProfileBefore?.isSampleDataActive == true) {
+            seeder.clearAllDataToCleanSlate()
         }
 
         val hashed = PasswordHasher.hashPassword(password)
@@ -158,6 +203,9 @@ class TrainingRepository(
         PasswordHasher.validatePassword(newPassword)?.let { return AuthResult.Error(it) }
 
         val normalizedEmail = PasswordHasher.normalizeGmail(gmail)
+        if (normalizedEmail == SampleDataSeeder.TEST_ACCOUNT_EMAIL) {
+            seeder.ensureDemoTestAccountExists()
+        }
         val account = dao.getAccountByEmailSync(normalizedEmail)
             ?: return AuthResult.Error("Unable to verify Gmail and recovery phrase.")
 
@@ -200,6 +248,7 @@ class TrainingRepository(
 
     /**
      * Authenticates an existing local Gmail + Password account using constant-time hash verification.
+     * Supports the built-in Test Account (`demo.athlete@gmail.com` / `Train2026`) out of the box.
      */
     suspend fun signInWithGmail(
         gmail: String,
@@ -211,6 +260,10 @@ class TrainingRepository(
         }
 
         val normalizedEmail = PasswordHasher.normalizeGmail(gmail)
+        if (normalizedEmail == SampleDataSeeder.TEST_ACCOUNT_EMAIL) {
+            seeder.ensureDemoTestAccountExists()
+        }
+
         val account = dao.getAccountByEmailSync(normalizedEmail)
             ?: return AuthResult.Error("Invalid Gmail or password.")
 
@@ -223,9 +276,13 @@ class TrainingRepository(
             return AuthResult.Error("Invalid Gmail or password.")
         }
 
+        if (normalizedEmail == SampleDataSeeder.TEST_ACCOUNT_EMAIL) {
+            return signInAsDemoTestAccount(regenerateRandomData = false)
+        }
+
         val currentProfile = dao.getUserProfileSync()
         val alreadyOnboarded = (currentProfile?.email == normalizedEmail && currentProfile.onboardingCompleted) ||
-            dao.countPlansSync() > 0
+            (currentProfile?.isSampleDataActive != true && dao.countPlansSync() > 0)
 
         dao.upsertUserProfile(
             UserProfileEntity(
@@ -233,7 +290,7 @@ class TrainingRepository(
                 displayName = account.displayName,
                 preferredUnit = currentProfile?.preferredUnit ?: WeightUnit.KG.name,
                 hasUnreadNotifications = currentProfile?.hasUnreadNotifications ?: false,
-                isSampleDataActive = currentProfile?.isSampleDataActive ?: false,
+                isSampleDataActive = false,
                 email = normalizedEmail,
                 isLoggedIn = true,
                 onboardingCompleted = alreadyOnboarded,
@@ -346,12 +403,39 @@ class TrainingRepository(
         customMuscles to customExercises
     }
 
+    private val weeklyOverridesFlow: Flow<List<WeeklyDayOverride>> = combine(
+        dao.observeAllWeeklyOverrides(),
+        dao.observeAllWeeklyOverrideExercises(),
+    ) { overrides, overrideExercises ->
+        val exByOverride = overrideExercises
+            .groupBy { it.overrideId }
+            .mapValues { (_, list) -> list.sortedBy { it.sortOrder }.map { it.toDomain() } }
+
+        overrides.mapNotNull { ov ->
+            val weekStart = TrainingDate.fromIsoStringOrNull(ov.weekStartIso)?.startOfIsoWeek() ?: return@mapNotNull null
+            WeeklyDayOverride(
+                id = ov.id,
+                planId = ov.planId,
+                weekStart = weekStart,
+                dayOfWeek = ov.dayOfWeek,
+                title = ov.title,
+                muscleGroups = parseCsv(ov.muscleGroupsCsv),
+                isRestDay = ov.isRestDay,
+                estimatedDurationMinutes = ov.estimatedDurationMinutes,
+                heroImageKey = ov.heroImageKey,
+                exercises = exByOverride[ov.id].orEmpty(),
+                updatedAtMillis = ov.updatedAtMillis,
+            )
+        }
+    }
+
     val dashboardDataFlow: Flow<DashboardRawData> = combine(
         dao.observeUserProfile(),
         allPlansFlow,
         observeAllSessionRecords(),
         customCatalogFlow,
-    ) { profileEntity, plans, sessions, (customMuscles, customExercises) ->
+        weeklyOverridesFlow,
+    ) { profileEntity, plans, sessions, (customMuscles, customExercises), overrides ->
         val profile = profileEntity.toDomain()
         val activePlan = plans.firstOrNull { it.isActive }
         DashboardRawData(
@@ -361,6 +445,7 @@ class TrainingRepository(
             allPlans = plans,
             customMuscleGroups = customMuscles,
             customExercises = customExercises,
+            weeklyOverrides = overrides,
         )
     }
 
@@ -419,7 +504,8 @@ class TrainingRepository(
         observeAllSessionRecords().map { list -> list.firstOrNull { it.id == sessionId } }
 
     /**
-     * Atomically starts a workout session from a planned day.
+     * Atomically starts a workout session for a planned day, automatically resolving any
+     * week-specific schedule override for [scheduledDate.startOfIsoWeek()].
      */
     suspend fun startWorkoutForDay(
         workoutDayId: Long,
@@ -428,20 +514,80 @@ class TrainingRepository(
         runCatching {
             val workoutDay = dao.getWorkoutDaySync(workoutDayId)
                 ?: return@withLock StartWorkoutResult.Error("Workout day not found")
-            if (workoutDay.isRestDay) {
+            val weekStartIso = scheduledDate.startOfIsoWeek().toIsoString()
+            val override = dao.getWeeklyOverrideSync(
+                planId = workoutDay.planId,
+                weekStartIso = weekStartIso,
+                dayOfWeek = workoutDay.dayOfWeek,
+            )
+
+            val isRest = override?.isRestDay ?: workoutDay.isRestDay
+            val effectiveTitle = override?.title ?: workoutDay.title
+            val effectiveMusclesCsv = override?.muscleGroupsCsv ?: workoutDay.muscleGroupsCsv
+            val effectiveHero = override?.heroImageKey ?: workoutDay.heroImageKey
+
+            if (isRest) {
                 return@withLock StartWorkoutResult.Error("This day is scheduled as a recovery day.")
             }
-            val plannedExercises = dao.getPlannedExercisesForDaySync(workoutDayId)
-            if (plannedExercises.isEmpty()) {
-                return@withLock StartWorkoutResult.Error(
-                    "Add at least one exercise to \"${workoutDay.title}\" in Plans before starting.",
-                )
+
+            val snapshots: List<SessionExerciseSnapshotEntity> = if (override != null) {
+                val overrideExercises = dao.getWeeklyOverrideExercisesSync(override.id)
+                if (overrideExercises.isEmpty()) {
+                    return@withLock StartWorkoutResult.Error(
+                        "Select at least one exercise for \"$effectiveTitle\" before starting.",
+                    )
+                }
+                overrideExercises.mapIndexed { idx, ex ->
+                    SessionExerciseSnapshotEntity(
+                        sessionId = 0,
+                        sourcePlannedExerciseId = null,
+                        exerciseName = ex.name,
+                        muscleGroup = ex.muscleGroup,
+                        targetSets = ex.targetSets,
+                        targetReps = ex.targetReps,
+                        loadType = ex.loadType,
+                        defaultWeight = ex.defaultWeight,
+                        weightUnit = ex.weightUnit,
+                        sortOrder = idx,
+                        restSeconds = ex.restSeconds,
+                        catalogExerciseId = ex.catalogExerciseId,
+                        isSkipped = false,
+                    )
+                }
+            } else {
+                val plannedExercises = dao.getPlannedExercisesForDaySync(workoutDayId)
+                if (plannedExercises.isEmpty()) {
+                    return@withLock StartWorkoutResult.Error(
+                        "Add at least one exercise to \"$effectiveTitle\" before starting.",
+                    )
+                }
+                plannedExercises.mapIndexed { idx, ex ->
+                    SessionExerciseSnapshotEntity(
+                        sessionId = 0,
+                        sourcePlannedExerciseId = ex.id,
+                        exerciseName = ex.name,
+                        muscleGroup = ex.muscleGroup,
+                        targetSets = ex.targetSets,
+                        targetReps = ex.targetReps,
+                        loadType = ex.loadType,
+                        defaultWeight = ex.defaultWeight,
+                        weightUnit = ex.weightUnit,
+                        sortOrder = idx,
+                        restSeconds = ex.restSeconds,
+                        catalogExerciseId = ex.catalogExerciseId,
+                        isSkipped = false,
+                    )
+                }
             }
 
             when (
-                val outcome = dao.startSessionAtomically(
-                    workoutDay = workoutDay,
-                    plannedExercises = plannedExercises,
+                val outcome = dao.startEffectiveSessionAtomically(
+                    sourcePlanId = workoutDay.planId,
+                    sourceWorkoutDayId = workoutDay.id,
+                    title = effectiveTitle,
+                    muscleGroupsCsv = effectiveMusclesCsv,
+                    heroImageKey = effectiveHero,
+                    exercises = snapshots,
                     scheduledDateIso = scheduledDate.toIsoString(),
                     startedAtMillis = clock.currentTimeMillis(),
                 )
@@ -460,6 +606,92 @@ class TrainingRepository(
             }
         }.getOrElse { error ->
             StartWorkoutResult.Error(error.message ?: "Unable to start workout")
+        }
+    }
+
+    /**
+     * Starts an effective scheduled workout directly for [scheduledDate] from the active plan
+     * (resolving week-specific overrides automatically).
+     */
+    suspend fun startWorkoutForDate(
+        scheduledDate: TrainingDate = clock.today(),
+    ): StartWorkoutResult {
+        val activePlan = dao.getActivePlanSync()
+            ?: return StartWorkoutResult.Error("Create an active training plan or start a custom session first.")
+        val day = dao.getWorkoutDaysForPlanSync(activePlan.id)
+            .firstOrNull { it.dayOfWeek == scheduledDate.dayOfWeek() }
+            ?: return StartWorkoutResult.Error("No day configured for ${scheduledDate.shortDayOfWeekLabel()}.")
+        return startWorkoutForDay(day.id, scheduledDate)
+    }
+
+    /**
+     * Starts an ad-hoc / custom workout session (e.g. from the Dedicated Logging Hub on a rest day
+     * or with newly selected exercises), freezing the exact muscles & exercises into an immutable snapshot.
+     */
+    suspend fun startCustomQuickWorkout(
+        title: String,
+        muscleGroups: List<String>,
+        exercises: List<ExerciseDefinition>,
+        preferredUnit: WeightUnit,
+        scheduledDate: TrainingDate = clock.today(),
+        sourcePlanId: Long? = null,
+        sourceWorkoutDayId: Long? = null,
+    ): StartWorkoutResult = startSessionMutex.withLock {
+        runCatching {
+            if (exercises.isEmpty()) {
+                return@withLock StartWorkoutResult.Error("Select at least one exercise to start logging.")
+            }
+            val cleanMuscles = muscleGroups
+                .map { it.trim().uppercase() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .ifEmpty { exercises.map { it.primaryGroup.uppercase() }.distinct() }
+            val resolvedTitle = title.trim().ifBlank {
+                cleanMuscles.joinToString(" + ").ifBlank { "TRAINING SESSION" }
+            }.uppercase()
+            val snapshots = exercises.mapIndexed { idx, ex ->
+                SessionExerciseSnapshotEntity(
+                    sessionId = 0,
+                    sourcePlannedExerciseId = null,
+                    exerciseName = ex.name,
+                    muscleGroup = ex.primaryGroup.uppercase(),
+                    targetSets = ex.defaultSets,
+                    targetReps = ex.defaultReps,
+                    loadType = ex.loadType.name,
+                    defaultWeight = ex.defaultWeightKg,
+                    weightUnit = preferredUnit.name,
+                    sortOrder = idx,
+                    restSeconds = ex.defaultRestSeconds,
+                    catalogExerciseId = ex.id,
+                    isSkipped = false,
+                )
+            }
+            when (
+                val outcome = dao.startEffectiveSessionAtomically(
+                    sourcePlanId = sourcePlanId,
+                    sourceWorkoutDayId = sourceWorkoutDayId,
+                    title = resolvedTitle,
+                    muscleGroupsCsv = cleanMuscles.joinToString(","),
+                    heroImageKey = "strength",
+                    exercises = snapshots,
+                    scheduledDateIso = scheduledDate.toIsoString(),
+                    startedAtMillis = clock.currentTimeMillis(),
+                )
+            ) {
+                is StartSessionDbOutcome.CreatedNew ->
+                    StartWorkoutResult.OpenSession(outcome.sessionId, wasResumed = false)
+
+                is StartSessionDbOutcome.AlreadyActiveSameWorkout ->
+                    StartWorkoutResult.OpenSession(outcome.sessionId, wasResumed = true)
+
+                is StartSessionDbOutcome.ConflictWithOtherActive ->
+                    StartWorkoutResult.ActiveSessionConflict(
+                        activeSessionId = outcome.activeSession.id,
+                        activeSessionTitle = outcome.activeSession.snapshotTitle,
+                    )
+            }
+        }.getOrElse { error ->
+            StartWorkoutResult.Error(error.message ?: "Unable to start custom workout")
         }
     }
 
@@ -698,6 +930,303 @@ class TrainingRepository(
             )
         }
         return planId
+    }
+
+    /**
+     * TRAINING 2.1 Muscle-Group-First Plan Creation:
+     * Creates a reusable weekly anatomical schedule assigning ONLY muscle groups & rest days to Mon..Sun
+     * (does NOT force the user to choose every exercise during initial plan creation).
+     */
+    suspend fun createMuscleSchedulePlan(
+        planName: String,
+        description: String,
+        daySpecs: List<DayMuscleAssignmentSpec>,
+        createdDate: TrainingDate = clock.today(),
+    ): Long {
+        val trimmedName = planName.trim().ifBlank { "WEEKLY MUSCLE SCHEDULE" }
+        val now = clock.currentTimeMillis()
+        dao.deactivateAllPlans()
+        val planId = dao.insertPlan(
+            WorkoutPlanEntity(
+                name = trimmedName.uppercase(),
+                description = description.trim().ifBlank { "Flexible weekly anatomical muscle schedule." },
+                isActive = true,
+                createdDateIso = createdDate.toIsoString(),
+                updatedAtMillis = now,
+                isSampleData = false,
+            ),
+        )
+        val specsByDow = daySpecs.associateBy { it.dayOfWeek }
+        for (dow in 1..7) {
+            val spec = specsByDow[dow]
+            val cleanMuscles = spec?.muscleGroups
+                ?.map { it.trim().uppercase() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                .orEmpty()
+            val isRest = spec?.isRestDay ?: cleanMuscles.isEmpty()
+            val resolvedTitle = when {
+                isRest -> spec?.title?.trim()?.takeIf { it.isNotEmpty() } ?: "REST DAY"
+                spec != null && spec.title.isNotBlank() -> spec.title.trim()
+                cleanMuscles.isNotEmpty() -> cleanMuscles.joinToString(" + ")
+                else -> "DAY $dow TRAINING"
+            }.uppercase()
+
+            dao.insertWorkoutDay(
+                WorkoutDayEntity(
+                    planId = planId,
+                    dayOfWeek = dow,
+                    title = resolvedTitle,
+                    muscleGroupsCsv = if (isRest) "" else cleanMuscles.joinToString(","),
+                    isRestDay = isRest,
+                    estimatedDurationMinutes = if (isRest) null else 50,
+                    heroImageKey = if (isRest) "recovery" else "strength",
+                    sortOrder = dow - 1,
+                ),
+            )
+        }
+        return planId
+    }
+
+    // --- Week-Specific Schedule Overrides (Isolates edits to ONE specific ISO week) ---
+
+    /**
+     * Saves a week-specific anatomical muscle / rest-day configuration for [weekStart] + [dayOfWeek].
+     * Preserves any existing exercises on that week override (or copies template exercises if newly forked
+     * and [preserveExercises] is true & muscles overlap), without ever mutating the reusable plan template,
+     * other weeks, or completed workout sessions.
+     */
+    suspend fun saveWeekDayOverride(
+        planId: Long,
+        weekStart: TrainingDate,
+        dayOfWeek: Int,
+        title: String,
+        muscleGroups: List<String>,
+        isRestDay: Boolean,
+        estimatedDurationMinutes: Int? = if (isRestDay) null else 50,
+        explicitExercises: List<PlannedExercise>? = null,
+    ): Long {
+        val mondayIso = weekStart.startOfIsoWeek().toIsoString()
+        val cleanMuscles = if (isRestDay) {
+            emptyList()
+        } else {
+            muscleGroups.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+        }
+        val resolvedTitle = title.trim().ifBlank {
+            if (isRestDay) "REST DAY" else cleanMuscles.joinToString(" + ").ifBlank { "DAY $dayOfWeek TRAINING" }
+        }.uppercase()
+
+        val existingOverride = dao.getWeeklyOverrideSync(planId, mondayIso, dayOfWeek)
+        val exerciseEntities: List<WeeklyOverrideExerciseEntity>? = when {
+            isRestDay -> emptyList()
+            explicitExercises != null -> explicitExercises.mapIndexed { idx, ex ->
+                WeeklyOverrideExerciseEntity(
+                    overrideId = 0,
+                    name = ex.name,
+                    muscleGroup = ex.muscleGroup,
+                    targetSets = ex.targetSets,
+                    targetReps = ex.targetReps,
+                    loadType = ex.loadType.name,
+                    defaultWeight = ex.defaultWeight,
+                    weightUnit = ex.weightUnit.name,
+                    sortOrder = idx,
+                    restSeconds = ex.restSeconds,
+                    catalogExerciseId = ex.catalogExerciseId,
+                    notes = ex.notes,
+                )
+            }
+            existingOverride != null -> null // Keep existing week-specific exercises intact
+            else -> {
+                // First time customizing this day in this week: keep any template exercises whose muscle is still assigned
+                val baseDay = dao.getWorkoutDaysForPlanSync(planId).firstOrNull { it.dayOfWeek == dayOfWeek }
+                val baseExercises = baseDay?.let { dao.getPlannedExercisesForDaySync(it.id) }.orEmpty()
+                baseExercises
+                    .filter { ex ->
+                        cleanMuscles.isEmpty() || cleanMuscles.any { m ->
+                            m.equals(ex.muscleGroup, ignoreCase = true) ||
+                                PresetMuscleSubgroup.entries.any { sub ->
+                                    (sub.displayName.equals(m, ignoreCase = true) || sub.name.equals(m, ignoreCase = true)) &&
+                                        sub.parent.name.equals(ex.muscleGroup, ignoreCase = true)
+                                }
+                        }
+                    }
+                    .mapIndexed { idx, ex ->
+                        WeeklyOverrideExerciseEntity(
+                            overrideId = 0,
+                            name = ex.name,
+                            muscleGroup = ex.muscleGroup,
+                            targetSets = ex.targetSets,
+                            targetReps = ex.targetReps,
+                            loadType = ex.loadType,
+                            defaultWeight = ex.defaultWeight,
+                            weightUnit = ex.weightUnit,
+                            sortOrder = idx,
+                            restSeconds = ex.restSeconds,
+                            catalogExerciseId = ex.catalogExerciseId,
+                            notes = ex.notes,
+                        )
+                    }
+            }
+        }
+
+        return dao.upsertWeeklyDayOverrideAtomically(
+            planId = planId,
+            weekStartIso = mondayIso,
+            dayOfWeek = dayOfWeek,
+            title = resolvedTitle,
+            muscleGroupsCsv = cleanMuscles.joinToString(","),
+            isRestDay = isRestDay,
+            estimatedDurationMinutes = if (isRestDay) null else estimatedDurationMinutes,
+            heroImageKey = if (isRestDay) "recovery" else "strength",
+            updatedAtMillis = clock.currentTimeMillis(),
+            exercises = exerciseEntities,
+        )
+    }
+
+    /**
+     * Copies all 7 resolved days (including anatomical muscle splits, rest days, and planned exercises)
+     * into [targetWeekStart] as week-specific overrides. Never alters the source week, reusable template,
+     * or completed workout history.
+     */
+    suspend fun copyWeekSchedule(
+        planId: Long,
+        sourceDays: List<WorkoutDayPlan>,
+        targetWeekStart: TrainingDate,
+    ) {
+        sourceDays.forEach { day ->
+            saveWeekDayOverride(
+                planId = planId,
+                weekStart = targetWeekStart,
+                dayOfWeek = day.dayOfWeek,
+                title = day.title,
+                muscleGroups = day.muscleGroups,
+                isRestDay = day.isRestDay,
+                estimatedDurationMinutes = day.estimatedDurationMinutes,
+                explicitExercises = if (day.isRestDay) emptyList() else day.exercises,
+            )
+        }
+    }
+
+    /**
+     * Adds an exercise strictly to ONE specific week's day override (never mutating the reusable template).
+     * Automatically forks from the template day on first edit for that week.
+     */
+    suspend fun addExerciseToWeekDayOverride(
+        planId: Long,
+        weekStart: TrainingDate,
+        dayOfWeek: Int,
+        name: String,
+        muscleGroup: String,
+        targetSets: Int,
+        targetReps: Int,
+        loadType: ExerciseLoadType,
+        defaultWeight: Double?,
+        weightUnit: WeightUnit,
+        restSeconds: Int = 90,
+        catalogExerciseId: String? = null,
+        notes: String = "",
+    ) {
+        val mondayIso = weekStart.startOfIsoWeek().toIsoString()
+        val existingOverride = dao.getWeeklyOverrideSync(planId, mondayIso, dayOfWeek)
+        val overrideId = if (existingOverride != null) {
+            if (existingOverride.isRestDay) {
+                dao.updateWeeklyOverride(
+                    existingOverride.copy(
+                        isRestDay = false,
+                        heroImageKey = "strength",
+                        updatedAtMillis = clock.currentTimeMillis(),
+                    ),
+                )
+            }
+            existingOverride.id
+        } else {
+            val baseDay = dao.getWorkoutDaysForPlanSync(planId).firstOrNull { it.dayOfWeek == dayOfWeek }
+            val baseExercises = baseDay?.let { dao.getPlannedExercisesForDaySync(it.id) }.orEmpty()
+            dao.upsertWeeklyDayOverrideAtomically(
+                planId = planId,
+                weekStartIso = mondayIso,
+                dayOfWeek = dayOfWeek,
+                title = baseDay?.title ?: "DAY $dayOfWeek TRAINING",
+                muscleGroupsCsv = baseDay?.muscleGroupsCsv ?: muscleGroup.trim().uppercase(),
+                isRestDay = false,
+                estimatedDurationMinutes = baseDay?.estimatedDurationMinutes ?: 50,
+                heroImageKey = "strength",
+                updatedAtMillis = clock.currentTimeMillis(),
+                exercises = baseExercises.mapIndexed { idx, ex ->
+                    WeeklyOverrideExerciseEntity(
+                        overrideId = 0,
+                        name = ex.name,
+                        muscleGroup = ex.muscleGroup,
+                        targetSets = ex.targetSets,
+                        targetReps = ex.targetReps,
+                        loadType = ex.loadType,
+                        defaultWeight = ex.defaultWeight,
+                        weightUnit = ex.weightUnit,
+                        sortOrder = idx,
+                        restSeconds = ex.restSeconds,
+                        catalogExerciseId = ex.catalogExerciseId,
+                        notes = ex.notes,
+                    )
+                },
+            )
+        }
+
+        val currentExercises = dao.getWeeklyOverrideExercisesSync(overrideId)
+        dao.insertWeeklyOverrideExercises(
+            listOf(
+                WeeklyOverrideExerciseEntity(
+                    overrideId = overrideId,
+                    name = name.trim().ifBlank { "Custom Exercise" },
+                    muscleGroup = muscleGroup.trim().ifBlank { PresetMuscleGroup.CHEST.name }.uppercase(),
+                    targetSets = targetSets.coerceIn(1, 12),
+                    targetReps = targetReps.coerceIn(1, 100),
+                    loadType = loadType.name,
+                    defaultWeight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) defaultWeight else null,
+                    weightUnit = weightUnit.name,
+                    sortOrder = (currentExercises.maxOfOrNull { it.sortOrder } ?: -1) + 1,
+                    restSeconds = restSeconds.coerceIn(15, 600),
+                    catalogExerciseId = catalogExerciseId,
+                    notes = notes.trim().take(300),
+                ),
+            ),
+        )
+    }
+
+    suspend fun updateWeekOverrideExercise(
+        overrideExerciseId: Long,
+        targetSets: Int,
+        targetReps: Int,
+        defaultWeight: Double?,
+        restSeconds: Int,
+        notes: String? = null,
+    ) {
+        val existing = dao.getWeeklyOverrideExerciseByIdSync(overrideExerciseId) ?: return
+        val loadType = parseLoadType(existing.loadType)
+        dao.updateWeeklyOverrideExercise(
+            existing.copy(
+                targetSets = targetSets.coerceIn(1, 12),
+                targetReps = targetReps.coerceIn(1, 100),
+                defaultWeight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) defaultWeight else null,
+                restSeconds = restSeconds.coerceIn(15, 600),
+                notes = notes?.trim()?.take(300) ?: existing.notes,
+            ),
+        )
+    }
+
+    suspend fun removeWeekOverrideExercise(overrideExerciseId: Long) {
+        dao.deleteWeeklyOverrideExerciseById(overrideExerciseId)
+    }
+
+    suspend fun resetWeekDayToTemplate(
+        planId: Long,
+        weekStart: TrainingDate,
+        dayOfWeek: Int,
+    ) {
+        dao.deleteWeeklyOverride(
+            planId = planId,
+            weekStartIso = weekStart.startOfIsoWeek().toIsoString(),
+            dayOfWeek = dayOfWeek,
+        )
     }
 
     /**
@@ -1173,6 +1702,22 @@ class TrainingRepository(
     private fun PlannedExerciseEntity.toDomain(): PlannedExercise = PlannedExercise(
         id = id,
         workoutDayId = workoutDayId,
+        name = name,
+        muscleGroup = muscleGroup,
+        targetSets = targetSets,
+        targetReps = targetReps,
+        loadType = parseLoadType(loadType),
+        defaultWeight = defaultWeight,
+        weightUnit = parseWeightUnit(weightUnit),
+        sortOrder = sortOrder,
+        restSeconds = restSeconds,
+        catalogExerciseId = catalogExerciseId,
+        notes = notes,
+    )
+
+    private fun WeeklyOverrideExerciseEntity.toDomain(): PlannedExercise = PlannedExercise(
+        id = id,
+        workoutDayId = -overrideId,
         name = name,
         muscleGroup = muscleGroup,
         targetSets = targetSets,

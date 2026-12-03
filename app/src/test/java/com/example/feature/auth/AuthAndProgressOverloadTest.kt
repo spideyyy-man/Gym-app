@@ -245,6 +245,44 @@ class AuthAndProgressOverloadTest {
         assertTrue(ProgressiveOverloadAndHistoryCalculators.sessionsForDate(all, TrainingDate(2026, 11, 26)).isEmpty())
     }
 
+    @Test
+    fun `Built-in Test Account signs in out of the box with rich randomized 5-week data and keeps personal sign-ups spotless`() = runTest {
+        repository.initializeIfNeeded()
+
+        // First launch stays clean and reports no personal accounts yet
+        assertFalse(repository.hasAnyRegisteredAccount())
+        assertTrue(repository.dashboardDataFlow.first().allSessions.isEmpty())
+
+        // Manual sign-in with the built-in Test Account credentials succeeds immediately
+        val demoSignIn = repository.signInWithGmail(
+            com.example.data.local.SampleDataSeeder.TEST_ACCOUNT_EMAIL,
+            com.example.data.local.SampleDataSeeder.TEST_ACCOUNT_PASSWORD,
+        )
+        assertTrue(demoSignIn is AuthResult.Success)
+        assertFalse((demoSignIn as AuthResult.Success).needsOnboarding)
+
+        val demoData = repository.dashboardDataFlow.first()
+        assertTrue(demoData.userProfile.isLoggedIn)
+        assertTrue(demoData.userProfile.isSampleDataActive)
+        assertEquals(com.example.data.local.SampleDataSeeder.TEST_ACCOUNT_EMAIL, demoData.userProfile.email)
+        assertEquals(2, demoData.allPlans.size)
+        assertTrue("Expected rich multi-week history (>= 12 sessions)", demoData.allSessions.size >= 12)
+        assertTrue("Expected week-specific schedule override seeded", demoData.weeklyOverrides.isNotEmpty())
+        assertTrue(
+            "Today must remain unlogged so user can immediately start today's workout",
+            demoData.allSessions.none { it.scheduledDate == fixedClock.today() },
+        )
+
+        // Signing out and creating a brand-new personal account wipes demo sample data cleanly
+        repository.signOut()
+        val personalSignUp = repository.signUpWithGmail("New User", "real.athlete@gmail.com", "Personal2026")
+        assertTrue(personalSignUp is AuthResult.Success)
+        val personalData = repository.dashboardDataFlow.first()
+        assertFalse(personalData.userProfile.isSampleDataActive)
+        assertTrue("Personal account must start with 0 sample plans", personalData.allPlans.isEmpty())
+        assertTrue("Personal account must start with 0 sample sessions", personalData.allSessions.isEmpty())
+    }
+
     private fun makeSession(
         id: Long,
         date: TrainingDate,

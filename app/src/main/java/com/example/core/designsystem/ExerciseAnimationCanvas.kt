@@ -774,6 +774,8 @@ fun AnatomicalBodyMap(
     primarySubgroups: List<PresetMuscleSubgroup>,
     secondarySubgroups: List<PresetMuscleSubgroup>,
     modifier: Modifier = Modifier,
+    primaryLabel: String = "PRIMARY TARGET",
+    secondaryLabel: String = "SECONDARY",
 ) {
     val colors = TrainingTheme.colors
     val primarySet = primarySubgroups.toSet()
@@ -939,9 +941,9 @@ fun AnatomicalBodyMap(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LegendDot(color = colors.accent, label = "PRIMARY TARGET")
+            LegendDot(color = colors.accent, label = primaryLabel)
             Spacer(modifier = Modifier.width(18.dp))
-            LegendDot(color = colors.warning, label = "SECONDARY")
+            LegendDot(color = colors.warning, label = secondaryLabel)
         }
     }
 }

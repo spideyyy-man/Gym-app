@@ -59,9 +59,12 @@ import com.example.data.local.ExerciseLoadType
 import com.example.data.local.WeightUnit
 import com.example.data.repository.TrainingRepository
 import com.example.domain.model.CustomMuscleGroup
+import com.example.domain.model.DayMuscleAssignmentSpec
 import com.example.domain.model.ExerciseDefinition
+import com.example.domain.model.ExerciseReferenceCatalog
 import com.example.domain.model.PlannedExercise
 import com.example.domain.model.PresetMuscleGroup
+import com.example.domain.model.PresetMuscleSubgroup
 import com.example.domain.model.WorkoutDayPlan
 import com.example.domain.model.WorkoutPlan
 import com.example.ui.theme.TrainingMonoStyles
@@ -73,26 +76,63 @@ private enum class ExercisePickerMode {
     CUSTOM,
 }
 
+private enum class CreatePlanStartMode {
+    MUSCLE_SCHEDULE,
+    BLANK_SCRATCH,
+    TEMPLATES,
+}
+
+/**
+ * Matches an exercise against either a major anatomical group (e.g. CHEST, ARMS) OR
+ * an anatomical subdivision (e.g. TRICEPS, BICEPS, UPPER CHEST, QUADRICEPS, ABS).
+ */
+internal fun matchesAnatomicalFilter(exercise: ExerciseDefinition, muscleToken: String): Boolean {
+    val token = muscleToken.trim().uppercase()
+    if (token.isEmpty()) return true
+    if (exercise.primaryGroup.equals(token, ignoreCase = true)) return true
+    if (exercise.primarySubgroups.any { it.displayName.equals(token, ignoreCase = true) || it.name.equals(token, ignoreCase = true) }) {
+        return true
+    }
+    if (exercise.secondarySubgroups.any { it.displayName.equals(token, ignoreCase = true) || it.name.equals(token, ignoreCase = true) }) {
+        return true
+    }
+    val matchedSubgroup = PresetMuscleSubgroup.entries.firstOrNull {
+        it.displayName.equals(token, ignoreCase = true) || it.name.equals(token, ignoreCase = true)
+    }
+    return matchedSubgroup != null && exercise.primaryGroup.equals(matchedSubgroup.parent.name, ignoreCase = true)
+}
+
+/**
+ * Canonical anatomical quick-select list: Major groups + key subdivisions (Biceps, Triceps, Forearms,
+ * Chest/Back/Shoulder subdivisions, Quads, Hamstrings, Glutes, Calves, Abs, Obliques, Deep Core).
+ */
+internal fun anatomicalMuscleOptions(customMuscleGroups: List<CustomMuscleGroup>): Pair<List<String>, List<String>> {
+    val majorGroups = (PresetMuscleGroup.entries.map { it.name } + customMuscleGroups.map { it.name.uppercase() }).distinct()
+    val subdivisions = PresetMuscleSubgroup.entries.map { it.displayName.uppercase() }
+    return majorGroups to subdivisions
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EditWorkoutDayDialog(
     day: WorkoutDayPlan,
     customMuscleGroups: List<CustomMuscleGroup>,
+    scopeBadgeLabel: String? = null,
     onDismiss: () -> Unit,
     onCreateCustomMuscle: (String) -> Unit,
     onSave: (title: String, muscles: List<String>, isRest: Boolean) -> Unit,
 ) {
     val colors = TrainingTheme.colors
-    var title by remember(day.id) { mutableStateOf(day.title) }
-    var selectedMuscles by remember(day.id) {
+    var title by remember(day.id, day.dayOfWeek, day.isWeekCustomized) { mutableStateOf(day.title) }
+    var selectedMuscles by remember(day.id, day.dayOfWeek, day.isWeekCustomized) {
         mutableStateOf(day.muscleGroups.map { it.uppercase() }.toSet())
     }
-    var isRest by remember(day.id) { mutableStateOf(day.isRestDay) }
+    var isRest by remember(day.id, day.dayOfWeek, day.isWeekCustomized) { mutableStateOf(day.isRestDay) }
     var customMuscleInput by remember { mutableStateOf("") }
 
-    // Strictly anatomical muscle groups only — NEVER Push/Pull/Legs/Upper/Lower/Recovery
-    val availableMuscles = remember(customMuscleGroups) {
-        (PresetMuscleGroup.entries.map { it.name } + customMuscleGroups.map { it.name.uppercase() }).distinct()
+    // Strictly anatomical muscle groups & subdivisions — NEVER Push/Pull/Upper/Lower/Recovery
+    val (majorMuscles, subdivisionMuscles) = remember(customMuscleGroups) {
+        anatomicalMuscleOptions(customMuscleGroups)
     }
 
     AlertDialog(
@@ -102,17 +142,28 @@ internal fun EditWorkoutDayDialog(
         textContentColor = colors.secondaryText,
         shape = MaterialTheme.shapes.large,
         title = {
-            Text("CONFIGURE TRAINING DAY", style = MaterialTheme.typography.headlineSmall)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("CONFIGURE TRAINING DAY", style = MaterialTheme.typography.headlineSmall)
+                if (!scopeBadgeLabel.isNullOrBlank()) {
+                    EditorialStatusTag(
+                        label = scopeBadgeLabel,
+                        containerColor = colors.accentSubtle,
+                        contentColor = colors.accent,
+                    )
+                }
+            }
         },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("WORKOUT TITLE") },
+                    label = { Text("DAY LABEL (AUTO-NAMED FROM MUSCLES IF BLANK)") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -139,12 +190,13 @@ internal fun EditWorkoutDayDialog(
                             checkedThumbColor = colors.onAccent,
                             checkedTrackColor = colors.accent,
                         ),
+                        modifier = Modifier.testTag("edit_day_rest_switch"),
                     )
                 }
 
                 if (!isRest) {
                     Text(
-                        text = "ASSIGN ANATOMICAL MUSCLE GROUPS",
+                        text = "MAJOR ANATOMICAL GROUPS",
                         style = TrainingMonoStyles.microCaption,
                         color = colors.accent,
                     )
@@ -152,47 +204,38 @@ internal fun EditWorkoutDayDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        availableMuscles.forEach { muscle ->
+                        majorMuscles.forEach { muscle ->
                             val selected = muscle in selectedMuscles
-                            Surface(
-                                color = if (selected) colors.accent else colors.secondarySurface,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) colors.accent else colors.divider,
-                                ),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        selectedMuscles = if (selected) {
-                                            selectedMuscles - muscle
-                                        } else {
-                                            selectedMuscles + muscle
-                                        }
-                                    }
-                                    .testTag("assign_muscle_chip_$muscle"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Check,
-                                            contentDescription = null,
-                                            tint = colors.onAccent,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                    Text(
-                                        text = muscle,
-                                        style = TrainingMonoStyles.microCaption,
-                                        color = if (selected) colors.onAccent else colors.primaryText,
-                                    )
-                                }
-                            }
+                            MuscleSelectionChip(
+                                label = muscle,
+                                selected = selected,
+                                onClick = {
+                                    selectedMuscles = if (selected) selectedMuscles - muscle else selectedMuscles + muscle
+                                },
+                                testTag = "assign_muscle_chip_$muscle",
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "ANATOMICAL SUBDIVISIONS (BICEPS, TRICEPS, QUADS, CHEST HEADS…)",
+                        style = TrainingMonoStyles.microCaption,
+                        color = colors.secondaryText,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        subdivisionMuscles.forEach { sub ->
+                            val selected = sub in selectedMuscles
+                            MuscleSelectionChip(
+                                label = sub,
+                                selected = selected,
+                                onClick = {
+                                    selectedMuscles = if (selected) selectedMuscles - sub else selectedMuscles + sub
+                                },
+                                testTag = "assign_muscle_chip_${sub.replace(" ", "_")}",
+                            )
                         }
                     }
 
@@ -239,7 +282,11 @@ internal fun EditWorkoutDayDialog(
                 }
 
                 Text(
-                    text = "Completed historical workouts remain preserved as immutable snapshots.",
+                    text = if (!scopeBadgeLabel.isNullOrBlank()) {
+                        "Changes apply only to $scopeBadgeLabel. Other weeks and completed workout logs stay untouched."
+                    } else {
+                        "Completed historical workouts remain preserved as immutable snapshots."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.mutedText,
                 )
@@ -249,7 +296,13 @@ internal fun EditWorkoutDayDialog(
             TextButton(
                 onClick = {
                     val orderedMuscles = if (isRest) emptyList() else selectedMuscles.toList()
-                    onSave(title, orderedMuscles, isRest)
+                    val autoTitle = when {
+                        isRest -> title.trim().ifBlank { "REST DAY" }
+                        title.trim().isNotEmpty() && title.trim().uppercase() != day.title.uppercase() -> title.trim()
+                        orderedMuscles.isNotEmpty() -> orderedMuscles.joinToString(" + ")
+                        else -> title.trim().ifBlank { day.title }
+                    }
+                    onSave(autoTitle, orderedMuscles, isRest)
                 },
                 modifier = Modifier.testTag("edit_day_save_button"),
             ) {
@@ -262,6 +315,49 @@ internal fun EditWorkoutDayDialog(
             }
         },
     )
+}
+
+@Composable
+internal fun MuscleSelectionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val colors = TrainingTheme.colors
+    Surface(
+        color = if (selected) colors.accent else colors.secondarySurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(
+            1.dp,
+            if (selected) colors.accent else colors.divider,
+        ),
+        modifier = Modifier
+            .defaultMinSize(minHeight = 38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = colors.onAccent,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = TrainingMonoStyles.microCaption,
+                color = if (selected) colors.onAccent else colors.primaryText,
+            )
+        }
+    }
 }
 
 /**
@@ -300,10 +396,10 @@ internal fun AddExerciseDialog(
     var selectedMuscle by remember(day.id) { mutableStateOf(defaultMuscle) }
     var multiSelectedIds by remember(day.id) { mutableStateOf(emptySet<String>()) }
 
-    // Dropdown state
+    // Dropdown state — supports both major anatomical groups and specific subdivisions (Biceps, Triceps, Quads, etc.)
     var dropdownExpanded by remember { mutableStateOf(false) }
     val exercisesForMuscle = remember(catalogExercises, selectedMuscle) {
-        catalogExercises.filter { it.primaryGroup.equals(selectedMuscle, ignoreCase = true) }
+        catalogExercises.filter { matchesAnatomicalFilter(it, selectedMuscle) }
             .ifEmpty { catalogExercises }
     }
     var dropdownSelectedExercise by remember(selectedMuscle, exercisesForMuscle) {
@@ -1049,33 +1145,71 @@ internal fun DuplicateDayDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CreateNewPlanDialog(
+    customMuscleGroups: List<CustomMuscleGroup> = emptyList(),
     onDismiss: () -> Unit,
+    onCreateMuscleSchedule: (planName: String, specs: List<DayMuscleAssignmentSpec>) -> Unit,
     onCreateFromScratch: (planName: String) -> Unit,
     onCreateFromTemplate: (planName: String, template: TrainingRepository.PlanTemplate) -> Unit,
 ) {
     val colors = TrainingTheme.colors
     var planName by remember { mutableStateOf("") }
-    var buildFromScratch by remember { mutableStateOf(true) }
+    var startMode by remember { mutableStateOf(CreatePlanStartMode.MUSCLE_SCHEDULE) }
     var selectedTemplate by remember { mutableStateOf(TrainingRepository.PlanTemplate.ATHLETIC_5) }
+
+    // Muscle-first 7-day interactive builder (Mon..Sun) — zero forced exercise selection!
+    val dayShort = listOf("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+    var focusedDow by remember { mutableStateOf(1) }
+    var dayMusclesMap by remember {
+        mutableStateOf(
+            mapOf(
+                1 to setOf("TRICEPS", "BICEPS", "SHOULDERS"),
+                2 to setOf("CHEST", "BACK"),
+                3 to setOf("LEGS"),
+                4 to setOf("CHEST", "TRICEPS"),
+                5 to setOf("BACK", "BICEPS"),
+                6 to setOf("SHOULDERS", "ABS"),
+                7 to emptySet<String>(),
+            ),
+        )
+    }
+    var dayRestMap by remember {
+        mutableStateOf(
+            mapOf(1 to false, 2 to false, 3 to false, 4 to false, 5 to false, 6 to false, 7 to true),
+        )
+    }
+    val (majorMuscles, subdivisionMuscles) = remember(customMuscleGroups) {
+        anatomicalMuscleOptions(customMuscleGroups)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.elevatedSurface,
         title = {
-            Text("NEW WORKOUT PLAN", style = MaterialTheme.typography.headlineSmall, color = colors.primaryText)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("CREATE TRAINING SCHEDULE", style = MaterialTheme.typography.headlineSmall, color = colors.primaryText)
+                Text(
+                    text = "ASSIGN ANATOMICAL MUSCLES FIRST · PICK EXERCISES LATER",
+                    style = TrainingMonoStyles.microCaption,
+                    color = colors.accent,
+                )
+            }
         },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedTextField(
                     value = planName,
                     onValueChange = { planName = it },
-                    label = { Text("PLAN NAME") },
-                    placeholder = { Text("e.g. SPRING HYPERTROPHY") },
+                    label = { Text("SCHEDULE NAME") },
+                    placeholder = { Text("e.g. MY WEEKLY SPLIT") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = colors.accent,
@@ -1088,70 +1222,217 @@ internal fun CreateNewPlanDialog(
                         .testTag("modal_new_plan_name_input"),
                 )
 
-                Text(
-                    text = "START MODE",
-                    style = TrainingMonoStyles.microCaption,
-                    color = colors.secondaryText,
-                )
-
-                Box(
+                // Start mode switcher: MUSCLES (default) | BLANK | TEMPLATES
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (buildFromScratch) colors.accentSubtle else colors.secondarySurface)
-                        .border(
-                            1.dp,
-                            if (buildFromScratch) colors.accent else colors.divider,
-                            RoundedCornerShape(12.dp),
-                        )
-                        .clickable { buildFromScratch = true }
-                        .padding(12.dp)
-                        .testTag("modal_plan_option_scratch"),
+                        .background(colors.secondarySurface)
+                        .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Column {
-                        Text(
-                            text = "BUILD FROM SCRATCH",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (buildFromScratch) colors.accent else colors.primaryText,
-                        )
-                        Text(
-                            text = "Blank 7-day schedule — assign anatomical muscles & pick exercises via cards or dropdown.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.secondaryText,
-                        )
+                    listOf(
+                        CreatePlanStartMode.MUSCLE_SCHEDULE to "MUSCLE SPLIT",
+                        CreatePlanStartMode.BLANK_SCRATCH to "BLANK",
+                        CreatePlanStartMode.TEMPLATES to "STARTER",
+                    ).forEach { (modeItem, label) ->
+                        val active = startMode == modeItem
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 38.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (active) colors.accent else colors.secondarySurface)
+                                .clickable { startMode = modeItem }
+                                .testTag("modal_plan_mode_${modeItem.name.lowercase()}"),
+                        ) {
+                            Text(
+                                text = label,
+                                style = TrainingMonoStyles.microCaption,
+                                color = if (active) colors.onAccent else colors.secondaryText,
+                            )
+                        }
                     }
                 }
 
-                TrainingRepository.PlanTemplate.entries.forEach { template ->
-                    val selected = !buildFromScratch && selectedTemplate == template
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) colors.accentSubtle else colors.secondarySurface)
-                            .border(
-                                1.dp,
-                                if (selected) colors.accent else colors.divider,
-                                RoundedCornerShape(12.dp),
-                            )
-                            .clickable {
-                                buildFromScratch = false
-                                selectedTemplate = template
+                when (startMode) {
+                    CreatePlanStartMode.MUSCLE_SCHEDULE -> {
+                        Text(
+                            text = "TAP A DAY TO CONFIGURE ITS ANATOMICAL MUSCLES",
+                            style = TrainingMonoStyles.microCaption,
+                            color = colors.secondaryText,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            (1..7).forEach { dow ->
+                                val isFocused = focusedDow == dow
+                                val isDayRest = dayRestMap[dow] == true
+                                val count = dayMusclesMap[dow].orEmpty().size
+                                Surface(
+                                    color = if (isFocused) colors.accent else colors.secondarySurface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, if (isFocused) colors.accent else colors.divider),
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 52.dp, minHeight = 46.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { focusedDow = dow }
+                                        .testTag("modal_schedule_day_$dow"),
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = dayShort[dow - 1],
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = if (isFocused) colors.onAccent else colors.primaryText,
+                                        )
+                                        Text(
+                                            text = if (isDayRest) "REST" else "${count}M",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = if (isFocused) colors.onAccent.copy(alpha = 0.85f) else colors.mutedText,
+                                        )
+                                    }
+                                }
                             }
-                            .padding(12.dp)
-                            .testTag("modal_plan_option_${template.name}"),
-                    ) {
-                        Column {
+                        }
+
+                        val currentIsRest = dayRestMap[focusedDow] == true
+                        val currentMuscles = dayMusclesMap[focusedDow].orEmpty()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
                             Text(
-                                text = template.label,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (selected) colors.accent else colors.primaryText,
+                                text = "${dayShort[focusedDow - 1]} · REST DAY",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.primaryText,
                             )
+                            Switch(
+                                checked = currentIsRest,
+                                onCheckedChange = { checked ->
+                                    dayRestMap = dayRestMap + (focusedDow to checked)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = colors.onAccent,
+                                    checkedTrackColor = colors.accent,
+                                ),
+                                modifier = Modifier.testTag("modal_day_rest_switch"),
+                            )
+                        }
+
+                        if (!currentIsRest) {
                             Text(
-                                text = template.tagline,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "MAJOR GROUPS (${currentMuscles.size} SELECTED)",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.accent,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                majorMuscles.forEach { mg ->
+                                    val selected = mg in currentMuscles
+                                    MuscleSelectionChip(
+                                        label = mg,
+                                        selected = selected,
+                                        onClick = {
+                                            val updated = if (selected) currentMuscles - mg else currentMuscles + mg
+                                            dayMusclesMap = dayMusclesMap + (focusedDow to updated)
+                                        },
+                                        testTag = "modal_muscle_chip_$mg",
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "SUBDIVISIONS",
+                                style = TrainingMonoStyles.microCaption,
                                 color = colors.secondaryText,
                             )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                subdivisionMuscles.forEach { sub ->
+                                    val selected = sub in currentMuscles
+                                    MuscleSelectionChip(
+                                        label = sub,
+                                        selected = selected,
+                                        onClick = {
+                                            val updated = if (selected) currentMuscles - sub else currentMuscles + sub
+                                            dayMusclesMap = dayMusclesMap + (focusedDow to updated)
+                                        },
+                                        testTag = "modal_muscle_chip_${sub.replace(" ", "_")}",
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    CreatePlanStartMode.BLANK_SCRATCH -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.accentSubtle)
+                                .border(1.dp, colors.accent, RoundedCornerShape(12.dp))
+                                .padding(12.dp)
+                                .testTag("modal_plan_option_scratch"),
+                        ) {
+                            Column {
+                                Text(
+                                    text = "BLANK 7-DAY SCHEDULE",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.accent,
+                                )
+                                Text(
+                                    text = "Start completely empty and customize any week or day whenever you want.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.secondaryText,
+                                )
+                            }
+                        }
+                    }
+
+                    CreatePlanStartMode.TEMPLATES -> {
+                        TrainingRepository.PlanTemplate.entries.forEach { template ->
+                            val selected = selectedTemplate == template
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) colors.accentSubtle else colors.secondarySurface)
+                                    .border(
+                                        1.dp,
+                                        if (selected) colors.accent else colors.divider,
+                                        RoundedCornerShape(12.dp),
+                                    )
+                                    .clickable { selectedTemplate = template }
+                                    .padding(12.dp)
+                                    .testTag("modal_plan_option_${template.name}"),
+                            ) {
+                                Column {
+                                    Text(
+                                        text = template.label,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (selected) colors.accent else colors.primaryText,
+                                    )
+                                    Text(
+                                        text = template.tagline,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1160,15 +1441,31 @@ internal fun CreateNewPlanDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (buildFromScratch) {
-                        onCreateFromScratch(planName.ifBlank { "CUSTOM ANATOMICAL SPLIT" })
-                    } else {
-                        onCreateFromTemplate(planName.ifBlank { selectedTemplate.label }, selectedTemplate)
+                    when (startMode) {
+                        CreatePlanStartMode.MUSCLE_SCHEDULE -> {
+                            val specs = (1..7).map { dow ->
+                                val isRest = dayRestMap[dow] == true
+                                val muscles = if (isRest) emptyList() else dayMusclesMap[dow].orEmpty().toList()
+                                DayMuscleAssignmentSpec(
+                                    dayOfWeek = dow,
+                                    title = if (isRest) "REST DAY" else muscles.joinToString(" + "),
+                                    muscleGroups = muscles,
+                                    isRestDay = isRest,
+                                )
+                            }
+                            onCreateMuscleSchedule(planName.ifBlank { "WEEKLY MUSCLE SCHEDULE" }, specs)
+                        }
+                        CreatePlanStartMode.BLANK_SCRATCH -> {
+                            onCreateFromScratch(planName.ifBlank { "CUSTOM ANATOMICAL SPLIT" })
+                        }
+                        CreatePlanStartMode.TEMPLATES -> {
+                            onCreateFromTemplate(planName.ifBlank { selectedTemplate.label }, selectedTemplate)
+                        }
                     }
                 },
                 modifier = Modifier.testTag("modal_confirm_create_plan_button"),
             ) {
-                Text("CREATE PLAN", color = colors.accent)
+                Text("SAVE SCHEDULE", color = colors.accent)
             }
         },
         dismissButton = {

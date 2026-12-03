@@ -14,13 +14,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WorkoutPlanEntity::class,
         WorkoutDayEntity::class,
         PlannedExerciseEntity::class,
+        WeeklyScheduleOverrideEntity::class,
+        WeeklyOverrideExerciseEntity::class,
         WorkoutSessionEntity::class,
         SessionExerciseSnapshotEntity::class,
         CompletedSetEntity::class,
         CustomMuscleGroupEntity::class,
         CustomExerciseEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class TrainingDatabase : RoomDatabase() {
@@ -120,6 +122,57 @@ abstract class TrainingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS weekly_schedule_overrides (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        planId INTEGER NOT NULL,
+                        weekStartIso TEXT NOT NULL,
+                        dayOfWeek INTEGER NOT NULL,
+                        title TEXT NOT NULL,
+                        muscleGroupsCsv TEXT NOT NULL,
+                        isRestDay INTEGER NOT NULL,
+                        estimatedDurationMinutes INTEGER,
+                        heroImageKey TEXT NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL,
+                        FOREIGN KEY(planId) REFERENCES workout_plans(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_weekly_schedule_overrides_planId_weekStartIso_dayOfWeek ON weekly_schedule_overrides (planId, weekStartIso, dayOfWeek)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_weekly_schedule_overrides_planId_weekStartIso ON weekly_schedule_overrides (planId, weekStartIso)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS weekly_override_exercises (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        overrideId INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        muscleGroup TEXT NOT NULL,
+                        targetSets INTEGER NOT NULL,
+                        targetReps INTEGER NOT NULL,
+                        loadType TEXT NOT NULL,
+                        defaultWeight REAL,
+                        weightUnit TEXT NOT NULL,
+                        sortOrder INTEGER NOT NULL,
+                        restSeconds INTEGER NOT NULL,
+                        catalogExerciseId TEXT,
+                        notes TEXT NOT NULL,
+                        FOREIGN KEY(overrideId) REFERENCES weekly_schedule_overrides(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_weekly_override_exercises_overrideId ON weekly_override_exercises (overrideId)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: TrainingDatabase? = null
 
@@ -130,7 +183,7 @@ abstract class TrainingDatabase : RoomDatabase() {
                     TrainingDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

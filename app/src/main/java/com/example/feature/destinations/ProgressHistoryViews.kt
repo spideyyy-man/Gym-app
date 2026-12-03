@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.designsystem.EditorialDivider
 import com.example.core.designsystem.EditorialStatusTag
+import com.example.core.designsystem.KineticSlidingSegmentedBar
 import com.example.core.designsystem.TrainingMotion
 import com.example.core.designsystem.TrainingTactileIconButton
 import com.example.core.designsystem.pressableScale
@@ -82,61 +83,15 @@ fun HistoryModeSwitcher(
     onSelectMode: (HistoryViewMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = TrainingTheme.colors
-    val reducedMotion = TrainingTheme.reducedMotion
-    val haptic = LocalHapticFeedback.current
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.secondarySurface)
-            .border(1.dp, colors.divider, RoundedCornerShape(14.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        HistoryViewMode.entries.forEach { mode ->
-            val selected = mode == selectedMode
-            val interactionSource = remember { MutableInteractionSource() }
-            val bg by animateColorAsState(
-                targetValue = if (selected) colors.accent else Color.Transparent,
-                animationSpec = TrainingMotion.microTween(reducedMotion),
-                label = "history_mode_bg_${mode.name}",
-            )
-            val textColor by animateColorAsState(
-                targetValue = if (selected) colors.onAccent else colors.secondaryText,
-                animationSpec = TrainingMotion.microTween(reducedMotion),
-                label = "history_mode_text_${mode.name}",
-            )
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-                    .pressableScale(interactionSource, pressedScale = 0.94f, pressDepthDp = 1.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(bg)
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = LocalIndication.current,
-                        role = Role.Tab,
-                        onClick = {
-                            if (!selected) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectMode(mode)
-                            }
-                        },
-                    )
-                    .testTag("history_mode_${mode.name}"),
-            ) {
-                Text(
-                    text = mode.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = textColor,
-                )
-            }
-        }
-    }
+    KineticSlidingSegmentedBar(
+        options = HistoryViewMode.entries,
+        selectedOption = selectedMode,
+        labelOf = { it.label },
+        testTagOf = { "history_mode_${it.name}" },
+        onSelect = onSelectMode,
+        height = 46.dp,
+        modifier = modifier,
+    )
 }
 
 @Composable

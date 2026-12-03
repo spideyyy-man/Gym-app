@@ -62,8 +62,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.designsystem.ActionButtonState
 import com.example.core.designsystem.EditorialDivider
+import com.example.core.designsystem.EditorialScreenHeroBanner
 import com.example.core.designsystem.EditorialStatusTag
 import com.example.core.designsystem.TrainingMotion
 import com.example.core.designsystem.TrainingPrimaryButton
@@ -134,44 +136,56 @@ fun OnboardingSetupScreen(
                 .fillMaxSize()
                 .padding(horizontal = 22.dp, vertical = 20.dp),
         ) {
-            // Top Step Indicator
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "SETUP  ·  STEP ${step + 1} OF 3",
-                    style = TrainingMonoStyles.microCaption,
-                    color = colors.accent,
-                )
-                EditorialStatusTag(
-                    label = email.ifBlank { "NEW ATHLETE" },
-                    containerColor = colors.secondarySurface,
-                    contentColor = colors.secondaryText,
-                )
+            // Cinematic Step Hero Banner + Embedded Progress Rail
+            val stepHeroImage = when (step) {
+                0 -> R.drawable.img_auth_hero_forge_1796211057746
+                1 -> R.drawable.img_quote_gym_backdrop_1796199311622
+                else -> R.drawable.img_auth_signup_pulse_1796211062661
+            }
+            val stepHeroTitle = when (step) {
+                0 -> "SET UP YOUR PROFILE"
+                1 -> "CHOOSE YOUR SPLIT"
+                else -> "READY TO TRAIN"
+            }
+            val stepHeroSubtitle = when (step) {
+                0 -> "Personalize your athlete profile and preferred weight unit."
+                1 -> "Start with an anatomical split, build from scratch, or explore first."
+                else -> "100% clean slate — every workout and PR from here is yours."
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            EditorialScreenHeroBanner(
+                imageRes = stepHeroImage,
+                eyebrow = "SETUP · STEP ${step + 1} OF 3",
+                title = stepHeroTitle,
+                subtitle = stepHeroSubtitle,
+                minHeight = 114.dp,
+                trailingActions = {
+                    EditorialStatusTag(
+                        label = email.ifBlank { "NEW ATHLETE" },
+                        containerColor = colors.background.copy(alpha = 0.72f),
+                        contentColor = colors.secondaryText,
+                    )
+                },
+                bottomSlot = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(colors.elevatedSurface.copy(alpha = 0.85f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progressFraction)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(colors.accent),
+                        )
+                    }
+                },
+            )
 
-            // Animated Step Progress Bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(colors.elevatedSurface),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progressFraction)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(colors.accent),
-                )
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Step Content
             AnimatedContent(
@@ -187,20 +201,10 @@ fun OnboardingSetupScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     when (currentStep) {
                         0 -> {
-                            Text(
-                                text = "SET UP YOUR PROFILE",
-                                style = MaterialTheme.typography.displayMedium,
-                                color = colors.primaryText,
-                            )
-                            Text(
-                                text = "Personalize your training dashboard and choose your default weight unit for logging sets.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.secondaryText,
-                            )
 
                             OutlinedTextField(
                                 value = nameInput,
@@ -265,16 +269,6 @@ fun OnboardingSetupScreen(
                         }
 
                         1 -> {
-                            Text(
-                                text = "CHOOSE YOUR STARTING PLAN",
-                                style = MaterialTheme.typography.displayMedium,
-                                color = colors.primaryText,
-                            )
-                            Text(
-                                text = "Start clean with a structured anatomical split, build your own from scratch, or explore the library first.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.secondaryText,
-                            )
 
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OnboardingPlanChoice.entries.forEach { choice ->
@@ -322,16 +316,6 @@ fun OnboardingSetupScreen(
                         }
 
                         else -> {
-                            Text(
-                                text = "YOUR WORKSPACE IS READY",
-                                style = MaterialTheme.typography.displayMedium,
-                                color = colors.primaryText,
-                            )
-                            Text(
-                                text = "No fake workouts or random logs — everything you see on your dashboard from here will be 100% yours.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.secondaryText,
-                            )
 
                             Surface(
                                 color = colors.secondarySurface,

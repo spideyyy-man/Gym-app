@@ -2,6 +2,7 @@ package com.example.feature.destinations
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.designsystem.EditorialDivider
+import com.example.core.designsystem.EditorialScreenHeroBanner
 import com.example.core.designsystem.EditorialSectionHeader
 import com.example.core.designsystem.EditorialStatusTag
 import com.example.core.designsystem.TrainingTactileIconButton
@@ -153,11 +155,17 @@ fun SessionDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 item(key = "header_meta") {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                    EditorialScreenHeroBanner(
+                        imageRes = R.drawable.img_quote_gym_backdrop_1796199311622,
+                        eyebrow = record.scheduledDate.fullEditorialDate().uppercase(),
+                        title = record.title.uppercase(),
+                        subtitle = record.muscleGroups
+                            .takeIf { it.isNotEmpty() }
+                            ?.joinToString("  ·  ")
+                            ?.uppercase(),
+                        titleTestTag = "session_detail_title",
+                        minHeight = 160.dp,
+                        trailingActions = {
                             EditorialStatusTag(
                                 label = record.status.name.replace("_", " "),
                                 containerColor = when (record.status) {
@@ -171,82 +179,65 @@ fun SessionDetailScreen(
                                     SessionStatus.CANCELLED -> colors.warning
                                 },
                             )
-                            if (record.hasPersonalRecord) {
-                                EditorialStatusTag(
-                                    label = "${record.personalRecordCount} PR",
-                                    containerColor = colors.accentSubtle,
-                                    contentColor = colors.accent,
-                                )
+                        },
+                        bottomSlot = {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (record.hasPersonalRecord || record.skippedExercisesCount > 0) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (record.hasPersonalRecord) {
+                                            EditorialStatusTag(
+                                                label = "${record.personalRecordCount} PR SET${if (record.personalRecordCount == 1) "" else "S"}",
+                                                containerColor = colors.accentSubtle,
+                                                contentColor = colors.accent,
+                                            )
+                                        }
+                                        if (record.skippedExercisesCount > 0) {
+                                            EditorialStatusTag(
+                                                label = "${record.skippedExercisesCount} SKIPPED",
+                                                containerColor = colors.elevatedSurface.copy(alpha = 0.85f),
+                                                contentColor = colors.mutedText,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(colors.background.copy(alpha = 0.72f))
+                                        .border(1.dp, colors.divider, RoundedCornerShape(16.dp))
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    SessionKpiColumn(
+                                        label = "EXERCISES",
+                                        value = "${record.completedExercisesCount}/${record.totalPlannedExercises}",
+                                        unit = "COMPLETED",
+                                        highlight = record.completedExercisesCount > 0,
+                                    )
+                                    SessionKpiColumn(
+                                        label = "SETS LOGGED",
+                                        value = record.totalCompletedSets.toString(),
+                                        unit = if (record.personalRecordCount > 0) "${record.personalRecordCount} PR" else "TOTAL SETS",
+                                    )
+                                    val honestDurationValue = if (record.status == SessionStatus.CANCELLED) {
+                                        "—"
+                                    } else {
+                                        record.durationSeconds?.takeIf { it > 0L }?.let { formatDurationCompact(it) } ?: "—"
+                                    }
+                                    SessionKpiColumn(
+                                        label = "DURATION",
+                                        value = honestDurationValue,
+                                        unit = if (record.status == SessionStatus.CANCELLED) "CANCELLED" else "ACTIVE",
+                                    )
+                                }
                             }
-                            if (record.skippedExercisesCount > 0) {
-                                EditorialStatusTag(
-                                    label = "${record.skippedExercisesCount} SKIPPED",
-                                    containerColor = colors.elevatedSurface,
-                                    contentColor = colors.mutedText,
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Text(
-                            text = record.scheduledDate.fullEditorialDate(),
-                            style = TrainingMonoStyles.telemetrySmall,
-                            color = colors.secondaryText,
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Text(
-                            text = record.title.uppercase(),
-                            style = MaterialTheme.typography.displayMedium,
-                            color = colors.primaryText,
-                            modifier = Modifier.testTag("session_detail_title"),
-                        )
-
-                        if (record.muscleGroups.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = record.muscleGroups.joinToString("  ·  ").uppercase(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accent,
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        // 3-column clean KPI strip (no misleading External Tonnage dominance or cancelled clock inflation)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(colors.secondarySurface)
-                                .padding(horizontal = 16.dp, vertical = 16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            SessionKpiColumn(
-                                label = "EXERCISES",
-                                value = "${record.completedExercisesCount}/${record.totalPlannedExercises}",
-                                unit = "COMPLETED",
-                                highlight = record.completedExercisesCount > 0,
-                            )
-                            SessionKpiColumn(
-                                label = "SETS LOGGED",
-                                value = record.totalCompletedSets.toString(),
-                                unit = if (record.personalRecordCount > 0) "${record.personalRecordCount} PR" else "TOTAL SETS",
-                            )
-                            val honestDurationValue = if (record.status == SessionStatus.CANCELLED) {
-                                "—"
-                            } else {
-                                record.durationSeconds?.takeIf { it > 0L }?.let { formatDurationCompact(it) } ?: "—"
-                            }
-                            SessionKpiColumn(
-                                label = "DURATION",
-                                value = honestDurationValue,
-                                unit = if (record.status == SessionStatus.CANCELLED) "CANCELLED" else "ACTIVE",
-                            )
-                        }
-                    }
+                        },
+                    )
                 }
 
                 item(key = "breakdown_header") {

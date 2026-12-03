@@ -40,6 +40,9 @@ interface TrainingDao {
     @Query("SELECT COUNT(*) FROM user_accounts")
     suspend fun countAccountsSync(): Int
 
+    @Query("SELECT COUNT(*) FROM user_accounts WHERE email != :excludedEmail")
+    suspend fun countAccountsExcludingEmailSync(excludedEmail: String): Int
+
     // --- Planned Data ---
     @Query("SELECT * FROM workout_plans WHERE isActive = 1 ORDER BY updatedAtMillis DESC LIMIT 1")
     fun observeActivePlan(): Flow<WorkoutPlanEntity?>
@@ -125,6 +128,109 @@ interface TrainingDao {
 
     @Query("DELETE FROM planned_exercises WHERE workoutDayId = :workoutDayId")
     suspend fun deletePlannedExercisesForDay(workoutDayId: Long)
+
+    // --- Week-Specific Schedule Overrides (Isolated per ISO Week) ---
+    @Query("SELECT * FROM weekly_schedule_overrides ORDER BY weekStartIso DESC, dayOfWeek ASC")
+    fun observeAllWeeklyOverrides(): Flow<List<WeeklyScheduleOverrideEntity>>
+
+    @Query("SELECT * FROM weekly_override_exercises ORDER BY sortOrder ASC")
+    fun observeAllWeeklyOverrideExercises(): Flow<List<WeeklyOverrideExerciseEntity>>
+
+    @Query(
+        "SELECT * FROM weekly_schedule_overrides WHERE planId = :planId AND weekStartIso = :weekStartIso AND dayOfWeek = :dayOfWeek LIMIT 1",
+    )
+    suspend fun getWeeklyOverrideSync(
+        planId: Long,
+        weekStartIso: String,
+        dayOfWeek: Int,
+    ): WeeklyScheduleOverrideEntity?
+
+    @Query("SELECT * FROM weekly_schedule_overrides WHERE id = :overrideId LIMIT 1")
+    suspend fun getWeeklyOverrideByIdSync(overrideId: Long): WeeklyScheduleOverrideEntity?
+
+    @Query("SELECT * FROM weekly_override_exercises WHERE overrideId = :overrideId ORDER BY sortOrder ASC")
+    suspend fun getWeeklyOverrideExercisesSync(overrideId: Long): List<WeeklyOverrideExerciseEntity>
+
+    @Query("SELECT * FROM weekly_override_exercises WHERE id = :exerciseId LIMIT 1")
+    suspend fun getWeeklyOverrideExerciseByIdSync(exerciseId: Long): WeeklyOverrideExerciseEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWeeklyOverride(entity: WeeklyScheduleOverrideEntity): Long
+
+    @Update
+    suspend fun updateWeeklyOverride(entity: WeeklyScheduleOverrideEntity)
+
+    @Query("DELETE FROM weekly_schedule_overrides WHERE planId = :planId AND weekStartIso = :weekStartIso AND dayOfWeek = :dayOfWeek")
+    suspend fun deleteWeeklyOverride(planId: Long, weekStartIso: String, dayOfWeek: Int)
+
+    @Query("DELETE FROM weekly_schedule_overrides")
+    suspend fun deleteAllWeeklyOverrides()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWeeklyOverrideExercises(exercises: List<WeeklyOverrideExerciseEntity>)
+
+    @Update
+    suspend fun updateWeeklyOverrideExercise(exercise: WeeklyOverrideExerciseEntity)
+
+    @Query("DELETE FROM weekly_override_exercises WHERE overrideId = :overrideId")
+    suspend fun deleteWeeklyOverrideExercisesForOverride(overrideId: Long)
+
+    @Query("DELETE FROM weekly_override_exercises WHERE id = :exerciseId")
+    suspend fun deleteWeeklyOverrideExerciseById(exerciseId: Long)
+
+    @Transaction
+    suspend fun upsertWeeklyDayOverrideAtomically(
+        planId: Long,
+        weekStartIso: String,
+        dayOfWeek: Int,
+        title: String,
+        muscleGroupsCsv: String,
+        isRestDay: Boolean,
+        estimatedDurationMinutes: Int?,
+        heroImageKey: String,
+        updatedAtMillis: Long,
+        exercises: List<WeeklyOverrideExerciseEntity>?,
+    ): Long {
+        val existing = getWeeklyOverrideSync(planId, weekStartIso, dayOfWeek)
+        val overrideId = if (existing != null) {
+            updateWeeklyOverride(
+                existing.copy(
+                    title = title,
+                    muscleGroupsCsv = muscleGroupsCsv,
+                    isRestDay = isRestDay,
+                    estimatedDurationMinutes = estimatedDurationMinutes,
+                    heroImageKey = heroImageKey,
+                    updatedAtMillis = updatedAtMillis,
+                ),
+            )
+            existing.id
+        } else {
+            insertWeeklyOverride(
+                WeeklyScheduleOverrideEntity(
+                    planId = planId,
+                    weekStartIso = weekStartIso,
+                    dayOfWeek = dayOfWeek,
+                    title = title,
+                    muscleGroupsCsv = muscleGroupsCsv,
+                    isRestDay = isRestDay,
+                    estimatedDurationMinutes = estimatedDurationMinutes,
+                    heroImageKey = heroImageKey,
+                    updatedAtMillis = updatedAtMillis,
+                ),
+            )
+        }
+        if (exercises != null) {
+            deleteWeeklyOverrideExercisesForOverride(overrideId)
+            if (exercises.isNotEmpty()) {
+                insertWeeklyOverrideExercises(
+                    exercises.mapIndexed { idx, ex ->
+                        ex.copy(id = 0, overrideId = overrideId, sortOrder = idx)
+                    },
+                )
+            }
+        }
+        return overrideId
+    }
 
     // --- Custom Anatomical Muscle Groups & Custom Exercises (Isolated from Presets) ---
     @Query("SELECT * FROM custom_muscle_groups ORDER BY name ASC")
@@ -279,6 +385,62 @@ interface TrainingDao {
         return StartSessionDbOutcome.CreatedNew(sessionId)
     }
 
+    /**
+     * Atomic session creation from ANY effective schedule (template day, week-specific override,
+     * or ad-hoc/bonus workout), freezing title, anatomical muscles, and exercises into immutable snapshots.
+     */
+    @Transaction
+    suspend fun startEffectiveSessionAtomically(
+        sourcePlanId: Long?,
+        sourceWorkoutDayId: Long?,
+        title: String,
+        muscleGroupsCsv: String,
+        heroImageKey: String,
+        exercises: List<SessionExerciseSnapshotEntity>,
+        scheduledDateIso: String,
+        startedAtMillis: Long,
+    ): StartSessionDbOutcome {
+        val existingActive = getActiveSessionSync()
+        if (existingActive != null) {
+            val sameDayAndDate = existingActive.scheduledDateIso == scheduledDateIso &&
+                (
+                    (sourceWorkoutDayId != null && existingActive.sourceWorkoutDayId == sourceWorkoutDayId) ||
+                        existingActive.snapshotTitle.equals(title, ignoreCase = true)
+                    )
+            return if (sameDayAndDate) {
+                StartSessionDbOutcome.AlreadyActiveSameWorkout(existingActive.id)
+            } else {
+                StartSessionDbOutcome.ConflictWithOtherActive(existingActive)
+            }
+        }
+
+        val sessionId = insertSession(
+            WorkoutSessionEntity(
+                sourcePlanId = sourcePlanId,
+                sourceWorkoutDayId = sourceWorkoutDayId,
+                scheduledDateIso = scheduledDateIso,
+                snapshotTitle = title,
+                snapshotMuscleGroupsCsv = muscleGroupsCsv,
+                snapshotHeroImageKey = heroImageKey,
+                status = SessionStatus.IN_PROGRESS.name,
+                startedAtMillis = startedAtMillis,
+                completedAtMillis = null,
+                durationSeconds = null,
+                currentExerciseIndex = 0,
+                isSampleData = false,
+            ),
+        )
+
+        val boundSnapshots = exercises.mapIndexed { idx, ex ->
+            ex.copy(id = 0, sessionId = sessionId, sortOrder = idx)
+        }
+        if (boundSnapshots.isNotEmpty()) {
+            insertSessionSnapshots(boundSnapshots)
+        }
+
+        return StartSessionDbOutcome.CreatedNew(sessionId)
+    }
+
     // --- Cleanup / Reset Helpers ---
     @Query("DELETE FROM workout_plans")
     suspend fun deleteAllPlans()
@@ -300,6 +462,7 @@ interface TrainingDao {
 
     @Transaction
     suspend fun restoreFullBackupAtomically(backup: TrainingBackupSerializer.ParsedBackup) {
+        deleteAllWeeklyOverrides()
         deleteAllPlans()
         deleteAllSessions()
         deleteAllCustomMuscleGroups()
@@ -310,10 +473,12 @@ interface TrainingDao {
 
         var anyPlanActivated = false
         var firstNonArchivedPlanId: Long? = null
+        val planIdsByName = mutableMapOf<String, Long>()
         backup.plans.forEach { parsedPlan ->
             val shouldBeActive = parsedPlan.entity.isActive && !parsedPlan.entity.isArchived && !anyPlanActivated
             if (shouldBeActive) anyPlanActivated = true
             val planId = insertPlan(parsedPlan.entity.copy(isActive = shouldBeActive))
+            planIdsByName[parsedPlan.entity.name] = planId
             if (firstNonArchivedPlanId == null && !parsedPlan.entity.isArchived) {
                 firstNonArchivedPlanId = planId
             }
@@ -330,6 +495,20 @@ interface TrainingDao {
         }
         if (!anyPlanActivated && firstNonArchivedPlanId != null) {
             activatePlan(firstNonArchivedPlanId, System.currentTimeMillis())
+        }
+
+        backup.weeklyOverrides.forEach { parsedOverride ->
+            val targetPlanId = planIdsByName[parsedOverride.planName] ?: firstNonArchivedPlanId ?: return@forEach
+            val overrideId = insertWeeklyOverride(
+                parsedOverride.entity.copy(id = 0, planId = targetPlanId),
+            )
+            if (parsedOverride.exercises.isNotEmpty()) {
+                insertWeeklyOverrideExercises(
+                    parsedOverride.exercises.mapIndexed { idx, ex ->
+                        ex.copy(id = 0, overrideId = overrideId, sortOrder = idx)
+                    },
+                )
+            }
         }
 
         backup.sessions.forEach { parsedSession ->

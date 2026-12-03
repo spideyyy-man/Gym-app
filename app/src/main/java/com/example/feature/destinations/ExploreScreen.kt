@@ -61,7 +61,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.core.designsystem.AnatomicalExerciseAnimationCanvas
+import com.example.core.designsystem.EditorialScreenHeroBanner
 import com.example.core.designsystem.EditorialStatusTag
 import com.example.core.designsystem.TrainingMotion
 import com.example.core.designsystem.TrainingTactileIconButton
@@ -198,73 +200,62 @@ fun ExploreDestinationScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Editorial Header + Create Custom Exercise CTA
+            // Cinematic Anatomical Library Header + Create Custom Exercise CTA
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ANATOMICAL EXERCISE LIBRARY",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.accent,
+                EditorialScreenHeroBanner(
+                    imageRes = R.drawable.img_auth_hero_forge_1796211057746,
+                    eyebrow = "ANATOMICAL EXERCISE LIBRARY",
+                    title = "EXPLORE",
+                    subtitle = "${allExercises.size} movements · animated anatomical form guides",
+                    minHeight = 124.dp,
+                    trailingActions = {
+                        val createCustomInteraction = remember { MutableInteractionSource() }
+                        val isCreateCustomPressed by createCustomInteraction.collectIsPressedAsState()
+                        val createCustomBorder by animateColorAsState(
+                            targetValue = if (isCreateCustomPressed) colors.accent else colors.accent.copy(alpha = 0.55f),
+                            animationSpec = TrainingMotion.microTween(reducedMotion),
+                            label = "explore_custom_border",
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "EXPLORE",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = colors.primaryText,
-                        )
-                    }
 
-                    val createCustomInteraction = remember { MutableInteractionSource() }
-                    val isCreateCustomPressed by createCustomInteraction.collectIsPressedAsState()
-                    val createCustomBorder by animateColorAsState(
-                        targetValue = if (isCreateCustomPressed) colors.accent else colors.accent.copy(alpha = 0.45f),
-                        animationSpec = TrainingMotion.microTween(reducedMotion),
-                        label = "explore_custom_border",
-                    )
-
-                    Surface(
-                        color = colors.accentSubtle,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, createCustomBorder),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .pressableScale(createCustomInteraction, pressedScale = 0.92f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(
-                                interactionSource = createCustomInteraction,
-                                indication = LocalIndication.current,
-                                role = Role.Button,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showCreateCustomDialog = true
-                                },
-                            )
-                            .testTag("explore_create_custom_button"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Surface(
+                            color = colors.accentSubtle,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, createCustomBorder),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .pressableScale(createCustomInteraction, pressedScale = 0.92f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(
+                                    interactionSource = createCustomInteraction,
+                                    indication = LocalIndication.current,
+                                    role = Role.Button,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showCreateCustomDialog = true
+                                    },
+                                )
+                                .testTag("explore_create_custom_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = "Create custom exercise",
-                                tint = colors.accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "CUSTOM",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accent,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Create custom exercise",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "CUSTOM",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.accent,
+                                )
+                            }
                         }
-                    }
-                }
+                    },
+                )
             }
 
             // Contextual Day Assignment Banner (when launched from Plans)

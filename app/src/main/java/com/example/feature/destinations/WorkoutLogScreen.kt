@@ -1,0 +1,885 @@
+package com.example.feature.destinations
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.core.designsystem.ActionButtonState
+import com.example.core.designsystem.AnatomicalExerciseAnimationCanvas
+import com.example.core.designsystem.EditorialScreenHeroBanner
+import com.example.core.designsystem.EditorialSectionHeader
+import com.example.core.designsystem.EditorialStatusTag
+import com.example.core.designsystem.TrainingPrimaryButton
+import com.example.core.designsystem.TrainingSecondaryButton
+import com.example.core.designsystem.TrainingTactileIconButton
+import com.example.core.designsystem.pressableScale
+import com.example.core.time.ClockProvider
+import com.example.data.local.ExerciseLoadType
+import com.example.data.local.SessionStatus
+import com.example.data.repository.DashboardRawData
+import com.example.data.repository.TrainingRepository
+import com.example.domain.model.ExerciseDefinition
+import com.example.domain.model.ExerciseReferenceCatalog
+import com.example.domain.model.PresetMuscleGroup
+import com.example.domain.model.StartWorkoutResult
+import com.example.domain.model.WorkoutDayPlan
+import com.example.domain.model.WorkoutSessionRecord
+import com.example.domain.usecase.TrainingDashboardCalculators
+import com.example.ui.theme.TrainingMonoStyles
+import com.example.ui.theme.TrainingTheme
+import kotlinx.coroutines.launch
+
+/**
+ * TRAINING 2.1 — Dedicated First-Class Workout Logging Destination.
+ *
+ * Workflow:
+ * - If an IN_PROGRESS session exists, opens ActiveWorkoutScreen directly so the athlete can log sets
+ *   without friction or duplicate sessions.
+ * - Otherwise displays today's effective scheduled workout (resolving week-specific overrides),
+ *   scheduled anatomical muscles, selected exercises with animated form previews & previous performance,
+ *   inline exercise selection, instant Start Workout CTA, Quick Custom Workout option, and recent history.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WorkoutLogDestinationScreen(
+    repository: TrainingRepository,
+    clock: ClockProvider,
+    onNavigateHome: () -> Unit,
+    onOpenPlans: () -> Unit,
+    onOpenProgress: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenSessionDetail: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TrainingTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val rawData by repository.dashboardDataFlow.collectAsStateWithLifecycle(initialValue = null)
+    val today = remember(clock) { clock.today() }
+    val todayWeekStart = remember(today) { today.startOfIsoWeek() }
+
+    val data: DashboardRawData = rawData ?: return
+
+    // If a live session is currently active, render the active logging console immediately
+    val activeSession = remember(data.allSessions) {
+        data.allSessions
+            .filter { it.status == SessionStatus.IN_PROGRESS }
+            .maxByOrNull { it.startedAtMillis }
+    }
+    if (activeSession != null) {
+        ActiveWorkoutScreen(
+            sessionId = activeSession.id,
+            repository = repository,
+            onNavigateBack = onNavigateHome,
+            onSessionCompleted = { /* Flow updates automatically to Completed Today state on Hub */ },
+            modifier = modifier,
+        )
+        return
+    }
+
+    val activePlan = data.activePlan
+    val effectiveToday = remember(activePlan, today, data.weeklyOverrides) {
+        TrainingDashboardCalculators.resolveEffectiveDay(activePlan, today, data.weeklyOverrides)
+    }
+    val completedTodaySession = remember(data.allSessions, today) {
+        data.allSessions
+            .filter { it.scheduledDate == today && it.status == SessionStatus.COMPLETED }
+            .maxByOrNull { it.completedAtMillis ?: it.startedAtMillis }
+    }
+    val recentHistory = remember(data.allSessions) {
+        data.allSessions
+            .sortedByDescending { it.completedAtMillis ?: it.startedAtMillis }
+            .take(8)
+    }
+    val allCatalogExercises = remember(data.customExercises) {
+        ExerciseReferenceCatalog.presetExercises + data.customExercises
+    }
+    val availableMuscles = remember(data.customMuscleGroups) {
+        val (major, subdivisions) = anatomicalMuscleOptions(data.customMuscleGroups)
+        (major + subdivisions).distinct()
+    }
+
+    // Lookup previous best performance per exercise from prior COMPLETED sessions
+    val previousPerformanceByName = remember(data.allSessions) {
+        val priorCompleted = data.allSessions
+            .filter { it.status == SessionStatus.COMPLETED }
+            .sortedByDescending { it.completedAtMillis ?: it.startedAtMillis }
+        val map = mutableMapOf<String, String>()
+        priorCompleted.forEach { past ->
+            past.exerciseSnapshots.forEach { snap ->
+                val key = snap.exerciseName.trim().lowercase()
+                if (key !in map && snap.completedSets.isNotEmpty()) {
+                    val topSet = snap.completedSets.maxByOrNull { (it.weight ?: 0.0) * it.reps } ?: snap.completedSets.last()
+                    map[key] = if (topSet.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && topSet.weight != null) {
+                        "PREV: ${formatWeightTrimmed(topSet.weight)} ${topSet.weightUnit.label} × ${topSet.reps}"
+                    } else {
+                        "PREV: BW × ${topSet.reps} (${snap.completedSets.size} SETS)"
+                    }
+                }
+            }
+        }
+        map.toMap()
+    }
+
+    var startButtonState by remember { mutableStateOf(ActionButtonState.IDLE) }
+    var statusBannerError by remember { mutableStateOf<String?>(null) }
+    var showSelectExercisesForToday by remember { mutableStateOf(false) }
+    var showQuickCustomWorkoutDialog by remember { mutableStateOf(false) }
+
+    // Inline Exercise Picker attached to Today's effective schedule (writes to this week's override only)
+    if (showSelectExercisesForToday && activePlan != null && effectiveToday != null) {
+        AddExerciseDialog(
+            day = effectiveToday,
+            availableMuscles = availableMuscles,
+            catalogExercises = allCatalogExercises,
+            preferredUnit = data.userProfile.preferredUnit,
+            onDismiss = { showSelectExercisesForToday = false },
+            onAddMultipleFromCatalog = { selectedExercises ->
+                showSelectExercisesForToday = false
+                statusBannerError = null
+                scope.launch {
+                    selectedExercises.forEach { ex ->
+                        repository.addExerciseToWeekDayOverride(
+                            planId = activePlan.id,
+                            weekStart = todayWeekStart,
+                            dayOfWeek = effectiveToday.dayOfWeek,
+                            name = ex.name,
+                            muscleGroup = ex.primaryGroup,
+                            targetSets = ex.defaultSets,
+                            targetReps = ex.defaultReps,
+                            loadType = ex.loadType,
+                            defaultWeight = ex.defaultWeightKg,
+                            weightUnit = data.userProfile.preferredUnit,
+                            restSeconds = ex.defaultRestSeconds,
+                            catalogExerciseId = ex.id,
+                            notes = "",
+                        )
+                    }
+                }
+            },
+            onAdd = { name, muscle, sets, reps, restSec, loadType, defaultWeight, catalogId, notes ->
+                showSelectExercisesForToday = false
+                statusBannerError = null
+                scope.launch {
+                    repository.addExerciseToWeekDayOverride(
+                        planId = activePlan.id,
+                        weekStart = todayWeekStart,
+                        dayOfWeek = effectiveToday.dayOfWeek,
+                        name = name,
+                        muscleGroup = muscle,
+                        targetSets = sets,
+                        targetReps = reps,
+                        loadType = loadType,
+                        defaultWeight = defaultWeight,
+                        weightUnit = data.userProfile.preferredUnit,
+                        restSeconds = restSec,
+                        catalogExerciseId = catalogId,
+                        notes = notes,
+                    )
+                }
+            },
+        )
+    }
+
+    // Ad-hoc / Custom Quick Session Picker (works even on Rest Day or without an active plan)
+    if (showQuickCustomWorkoutDialog) {
+        val placeholderDay = WorkoutDayPlan(
+            id = -1L,
+            planId = activePlan?.id ?: -1L,
+            dayOfWeek = today.dayOfWeek(),
+            title = "CUSTOM WORKOUT",
+            muscleGroups = effectiveToday?.muscleGroups?.takeIf { it.isNotEmpty() }
+                ?: listOf(PresetMuscleGroup.CHEST.name, PresetMuscleGroup.BACK.name),
+            isRestDay = false,
+            estimatedDurationMinutes = 45,
+            heroImageKey = "strength",
+            exercises = emptyList(),
+        )
+        AddExerciseDialog(
+            day = placeholderDay,
+            availableMuscles = availableMuscles,
+            catalogExercises = allCatalogExercises,
+            preferredUnit = data.userProfile.preferredUnit,
+            onDismiss = { showQuickCustomWorkoutDialog = false },
+            onAddMultipleFromCatalog = { selectedExercises ->
+                showQuickCustomWorkoutDialog = false
+                statusBannerError = null
+                scope.launch {
+                    val muscles = selectedExercises.map { it.primaryGroup.uppercase() }.distinct()
+                    val result = repository.startCustomQuickWorkout(
+                        title = muscles.joinToString(" + ").ifBlank { "CUSTOM SESSION" },
+                        muscleGroups = muscles,
+                        exercises = selectedExercises,
+                        preferredUnit = data.userProfile.preferredUnit,
+                        scheduledDate = today,
+                    )
+                    if (result is StartWorkoutResult.Error) {
+                        statusBannerError = result.message
+                    }
+                }
+            },
+            onAdd = { name, muscle, sets, reps, restSec, loadType, defaultWeight, catalogId, _ ->
+                showQuickCustomWorkoutDialog = false
+                statusBannerError = null
+                val picked = ExerciseDefinition(
+                    id = catalogId ?: "custom_quick_${System.currentTimeMillis()}",
+                    name = name,
+                    primaryGroup = muscle.uppercase(),
+                    primarySubgroups = emptyList(),
+                    secondarySubgroups = emptyList(),
+                    equipment = com.example.domain.model.EquipmentCategory.BARBELL,
+                    difficulty = com.example.domain.model.ExerciseDifficulty.INTERMEDIATE,
+                    movementType = com.example.domain.model.MovementClassification.COMPOUND,
+                    loadType = loadType,
+                    defaultSets = sets,
+                    defaultReps = reps,
+                    recommendedRepRange = "$reps reps",
+                    defaultRestSeconds = restSec,
+                    defaultWeightKg = defaultWeight,
+                    startingPosition = "",
+                    executionSteps = emptyList(),
+                    commonMistakes = emptyList(),
+                    breathingGuidance = "",
+                    alternativeIds = emptyList(),
+                    animationPose = ExerciseReferenceCatalog.defaultPoseForMuscle(muscle),
+                )
+                scope.launch {
+                    val result = repository.startCustomQuickWorkout(
+                        title = muscle.uppercase(),
+                        muscleGroups = listOf(muscle.uppercase()),
+                        exercises = listOf(picked),
+                        preferredUnit = data.userProfile.preferredUnit,
+                        scheduledDate = today,
+                    )
+                    if (result is StartWorkoutResult.Error) {
+                        statusBannerError = result.message
+                    }
+                }
+            },
+        )
+    }
+
+    val workoutStatusLabel = when {
+        completedTodaySession != null -> "COMPLETED TODAY"
+        effectiveToday == null -> "NO ACTIVE PLAN"
+        effectiveToday.isRestDay -> "REST DAY"
+        effectiveToday.exercises.isEmpty() -> "SELECT EXERCISES"
+        else -> "READY TO LOG"
+    }
+    val statusColors = when {
+        completedTodaySession != null -> colors.recoveryGreen.copy(alpha = 0.14f) to colors.recoveryGreen
+        effectiveToday == null || effectiveToday.isRestDay -> colors.elevatedSurface to colors.secondaryText
+        effectiveToday.exercises.isEmpty() -> colors.warningSubtle to colors.warning
+        else -> colors.accentSubtle to colors.accent
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("workout_log_hub_screen"),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .widthIn(max = 840.dp)
+                .fillMaxSize()
+                .testTag("workout_log_hub_list"),
+            contentPadding = PaddingValues(top = 20.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            // 1. Cinematic Workout Arena Masthead
+            item(key = "log_hub_header") {
+                val logSubtitle = when {
+                    completedTodaySession != null -> "Session locked in · ready for extra work or review"
+                    effectiveToday == null -> "Pick quick custom exercises or configure your weekly split"
+                    effectiveToday.isRestDay -> "Scheduled recovery day · quick session still available"
+                    else -> "${effectiveToday.muscleGroups.joinToString(" · ").ifBlank { effectiveToday.title }} · ${effectiveToday.exercises.size} lifts"
+                }
+                EditorialScreenHeroBanner(
+                    imageRes = R.drawable.img_quote_gym_backdrop_1796199311622,
+                    eyebrow = today.fullEditorialDate().uppercase(),
+                    title = "WORKOUT LOG",
+                    subtitle = logSubtitle,
+                    minHeight = 118.dp,
+                    badgeContent = {
+                        EditorialStatusTag(
+                            label = workoutStatusLabel,
+                            containerColor = statusColors.first,
+                            contentColor = statusColors.second,
+                        )
+                    },
+                    trailingActions = {
+                        TrainingTactileIconButton(
+                            icon = Icons.Filled.Person,
+                            contentDescription = "Open profile",
+                            onClick = onOpenProfile,
+                            modifier = Modifier.testTag("log_hub_profile_button"),
+                        )
+                    },
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+            }
+
+            // 2. Completed Today Banner (if athlete already finished a session today)
+            if (completedTodaySession != null) {
+                item(key = "log_hub_completed_today") {
+                    Surface(
+                        color = colors.secondarySurface,
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, colors.recoveryGreen.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .fillMaxWidth()
+                            .testTag("log_hub_completed_banner"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = colors.recoveryGreen,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = "TODAY'S SESSION COMPLETE",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.recoveryGreen,
+                                )
+                            }
+                            Text(
+                                text = completedTodaySession.title.uppercase(),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.primaryText,
+                            )
+                            Text(
+                                text = "${completedTodaySession.totalCompletedSets} SETS LOGGED  ·  ${completedTodaySession.completedExercisesCount}/${completedTodaySession.totalPlannedExercises} EXERCISES" +
+                                    if (completedTodaySession.personalRecordCount > 0) "  ·  ${completedTodaySession.personalRecordCount} PR" else "",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.secondaryText,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                TrainingPrimaryButton(
+                                    text = "VIEW SUMMARY",
+                                    trailingIcon = Icons.AutoMirrored.Filled.ArrowForward,
+                                    onClick = { onOpenSessionDetail(completedTodaySession.id) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("log_hub_view_today_summary"),
+                                )
+                                TrainingSecondaryButton(
+                                    text = "EXTRA SESSION",
+                                    leadingIcon = Icons.Filled.Add,
+                                    onClick = { showQuickCustomWorkoutDialog = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("log_hub_extra_session_button"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Today's Effective Scheduled Workout Card
+            item(key = "log_hub_today_card") {
+                Surface(
+                    color = colors.secondarySurface,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (effectiveToday != null && !effectiveToday.isRestDay && completedTodaySession == null) {
+                            colors.accent.copy(alpha = 0.55f)
+                        } else {
+                            colors.divider
+                        },
+                    ),
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp)
+                        .fillMaxWidth()
+                        .testTag("log_hub_today_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        when {
+                            activePlan == null || effectiveToday == null -> {
+                                Text(
+                                    text = "NO TRAINING SCHEDULE ACTIVE",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = colors.primaryText,
+                                )
+                                Text(
+                                    text = "Configure your weekly anatomical muscle groups in Plans, or jump straight into a custom session right now.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.secondaryText,
+                                )
+                                TrainingPrimaryButton(
+                                    text = "START CUSTOM WORKOUT",
+                                    trailingIcon = Icons.Filled.PlayArrow,
+                                    onClick = { showQuickCustomWorkoutDialog = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("log_hub_custom_workout_button"),
+                                )
+                                TrainingSecondaryButton(
+                                    text = "BUILD WEEKLY MUSCLE SCHEDULE",
+                                    leadingIcon = Icons.Filled.FitnessCenter,
+                                    onClick = onOpenPlans,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("log_hub_open_plans_button"),
+                                )
+                            }
+
+                            effectiveToday.isRestDay -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${today.shortDayOfWeekLabel()} · ${activePlan.name}",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.secondaryText,
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "SCHEDULED REST DAY",
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            color = colors.primaryText,
+                                        )
+                                    }
+                                    if (effectiveToday.isWeekCustomized) {
+                                        EditorialStatusTag(
+                                            label = "THIS WEEK",
+                                            containerColor = colors.accentSubtle,
+                                            contentColor = colors.accent,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Today is marked as rest in this week's schedule. Prioritize recovery, or log an optional custom session below.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.secondaryText,
+                                )
+                                TrainingSecondaryButton(
+                                    text = "LOG OPTIONAL CUSTOM WORKOUT",
+                                    leadingIcon = Icons.Filled.Add,
+                                    onClick = { showQuickCustomWorkoutDialog = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("log_hub_custom_workout_button"),
+                                )
+                            }
+
+                            else -> {
+                                // Scheduled Training Day (with anatomical muscles & exercises)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${today.shortDayOfWeekLabel()} · ${activePlan.name}",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.accent,
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = effectiveToday.title.uppercase(),
+                                            style = MaterialTheme.typography.headlineMedium,
+                                            color = colors.primaryText,
+                                        )
+                                    }
+                                    if (effectiveToday.isWeekCustomized) {
+                                        EditorialStatusTag(
+                                            label = "CUSTOM WEEK",
+                                            containerColor = colors.accentSubtle,
+                                            contentColor = colors.accent,
+                                        )
+                                    }
+                                }
+
+                                // Scheduled anatomical muscle pills
+                                if (effectiveToday.muscleGroups.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        effectiveToday.muscleGroups.forEach { muscle ->
+                                            EditorialStatusTag(
+                                                label = muscle.uppercase(),
+                                                containerColor = colors.elevatedSurface,
+                                                contentColor = colors.primaryText,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (statusBannerError != null) {
+                                    Text(
+                                        text = statusBannerError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.warning,
+                                    )
+                                }
+
+                                // Primary Start / Select actions — immediately visible above the fold
+                                if (effectiveToday.exercises.isEmpty()) {
+                                    TrainingPrimaryButton(
+                                        text = "SELECT EXERCISES FOR TODAY",
+                                        trailingIcon = Icons.Filled.Add,
+                                        onClick = { showSelectExercisesForToday = true },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("log_hub_select_exercises_button"),
+                                    )
+                                } else {
+                                    TrainingPrimaryButton(
+                                        text = if (completedTodaySession != null) "START ANOTHER SESSION" else "START WORKOUT",
+                                        loadingText = "LOADING…",
+                                        buttonState = startButtonState,
+                                        trailingIcon = Icons.Filled.PlayArrow,
+                                        onClick = {
+                                            if (startButtonState != ActionButtonState.IDLE) return@TrainingPrimaryButton
+                                            startButtonState = ActionButtonState.LOADING
+                                            statusBannerError = null
+                                            scope.launch {
+                                                val result = repository.startWorkoutForDate(today)
+                                                startButtonState = ActionButtonState.IDLE
+                                                if (result is StartWorkoutResult.Error) {
+                                                    statusBannerError = result.message
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("log_hub_start_workout_button"),
+                                    )
+                                    TrainingSecondaryButton(
+                                        text = "ADD / SELECT MORE EXERCISES",
+                                        leadingIcon = Icons.Filled.Add,
+                                        onClick = { showSelectExercisesForToday = true },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("log_hub_select_exercises_button"),
+                                    )
+                                }
+
+                                // Selected Exercises list with mini animated preview + previous performance
+                                if (effectiveToday.exercises.isEmpty()) {
+                                    Surface(
+                                        color = colors.elevatedSurface,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "MUSCLE GROUPS ASSIGNED — PICK EXERCISES TO LOG",
+                                                style = TrainingMonoStyles.microCaption,
+                                                color = colors.warning,
+                                            )
+                                            Text(
+                                                text = "Select exercises for ${effectiveToday.muscleGroups.joinToString(" + ").ifBlank { "today" }} using visual cards or muscle-filtered dropdown.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.secondaryText,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "SELECTED EXERCISES (${effectiveToday.exercises.size})",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.secondaryText,
+                                        )
+                                        effectiveToday.exercises.forEachIndexed { idx, ex ->
+                                            val pose = remember(ex.catalogExerciseId, ex.name, ex.muscleGroup) {
+                                                ex.catalogExerciseId?.let { ExerciseReferenceCatalog.findPresetById(it)?.animationPose }
+                                                    ?: ExerciseReferenceCatalog.findPresetByName(ex.name)?.animationPose
+                                                    ?: ExerciseReferenceCatalog.defaultPoseForMuscle(ex.muscleGroup)
+                                            }
+                                            val prevLabel = previousPerformanceByName[ex.name.trim().lowercase()]
+                                            Surface(
+                                                color = colors.elevatedSurface,
+                                                shape = RoundedCornerShape(14.dp),
+                                                border = BorderStroke(1.dp, colors.divider),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("log_hub_exercise_preview_$idx"),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(50.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .border(1.dp, colors.divider, RoundedCornerShape(10.dp)),
+                                                    ) {
+                                                        AnatomicalExerciseAnimationCanvas(
+                                                            pose = pose,
+                                                            exerciseName = ex.name,
+                                                            isPlaying = false,
+                                                            showPhaseLabel = false,
+                                                            modifier = Modifier.matchParentSize(),
+                                                        )
+                                                    }
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = ex.name.uppercase(),
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            color = colors.primaryText,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            text = "${ex.muscleGroup.uppercase()}  ·  ${ex.targetSets}×${ex.targetReps}  ·  ${ex.restSeconds}S",
+                                                            style = TrainingMonoStyles.microCaption,
+                                                            color = colors.secondaryText,
+                                                        )
+                                                        if (prevLabel != null) {
+                                                            Text(
+                                                                text = prevLabel,
+                                                                style = TrainingMonoStyles.microCaption,
+                                                                color = colors.recoveryGreen,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Previous Workout History
+            item(key = "log_hub_history_header") {
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp)
+                        .fillMaxWidth()
+                        .testTag("log_hub_history_section"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    EditorialSectionHeader(eyebrow = "PREVIOUS WORKOUT HISTORY (${data.allSessions.size})")
+                    Surface(
+                        color = colors.elevatedSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.divider),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenProgress()
+                            }
+                            .testTag("log_hub_full_history_button"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "ALL ANALYTICS →",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.accent,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (recentHistory.isEmpty()) {
+                item(key = "log_hub_history_empty") {
+                    Surface(
+                        color = colors.secondarySurface,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, colors.divider),
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "No completed workouts yet. Start today's session above and every set you log will be saved here permanently.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.secondaryText,
+                            modifier = Modifier.padding(18.dp),
+                        )
+                    }
+                }
+            } else {
+                items(items = recentHistory, key = { "log_hist_${it.id}" }) { record ->
+                    LogHubHistoryRow(
+                        session = record,
+                        onClick = { onOpenSessionDetail(record.id) },
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LogHubHistoryRow(
+    session: WorkoutSessionRecord,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TrainingTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val (statusLabel, statusBg, statusFg) = when (session.status) {
+        SessionStatus.COMPLETED -> Triple("COMPLETED", colors.recoveryGreen.copy(alpha = 0.14f), colors.recoveryGreen)
+        SessionStatus.IN_PROGRESS -> Triple("IN PROGRESS", colors.accentSubtle, colors.accent)
+        SessionStatus.CANCELLED -> Triple("CANCELLED", colors.warningSubtle, colors.warning)
+    }
+
+    Surface(
+        color = colors.secondarySurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, colors.divider),
+        modifier = modifier
+            .fillMaxWidth()
+            .pressableScale(interactionSource, pressedScale = 0.98f)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
+            .testTag("log_hub_history_row_${session.id}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = session.scheduledDate.fullEditorialDate().uppercase(),
+                    style = TrainingMonoStyles.microCaption,
+                    color = colors.mutedText,
+                )
+                Text(
+                    text = session.title.uppercase(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${session.totalCompletedSets} SETS  ·  ${session.completedExercisesCount}/${session.totalPlannedExercises} EX" +
+                        if (session.muscleGroups.isNotEmpty()) "  ·  ${session.muscleGroups.take(3).joinToString(" · ")}" else "",
+                    style = TrainingMonoStyles.microCaption,
+                    color = colors.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                EditorialStatusTag(
+                    label = statusLabel,
+                    containerColor = statusBg,
+                    contentColor = statusFg,
+                )
+                if (session.hasPersonalRecord) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.EmojiEvents,
+                            contentDescription = "Personal record",
+                            tint = colors.accent,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "${session.personalRecordCount} PR",
+                            style = TrainingMonoStyles.microCaption,
+                            color = colors.accent,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

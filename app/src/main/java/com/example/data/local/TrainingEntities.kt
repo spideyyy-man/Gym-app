@@ -127,6 +127,72 @@ data class PlannedExerciseEntity(
 )
 
 /**
+ * WEEK-SPECIFIC SCHEDULE OVERRIDE:
+ * Allows modifying any day's anatomical muscle groups or rest status for ONE specific ISO week
+ * (identified by Monday [weekStartIso]) without mutating the reusable plan template,
+ * any other week, or any historical completed workout session.
+ */
+@Entity(
+    tableName = "weekly_schedule_overrides",
+    foreignKeys = [
+        ForeignKey(
+            entity = WorkoutPlanEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["planId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["planId", "weekStartIso", "dayOfWeek"], unique = true),
+        Index(value = ["planId", "weekStartIso"]),
+    ],
+)
+data class WeeklyScheduleOverrideEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val planId: Long,
+    val weekStartIso: String, // ISO Monday date e.g. "2026-11-30"
+    val dayOfWeek: Int, // 1=Mon .. 7=Sun
+    val title: String,
+    val muscleGroupsCsv: String,
+    val isRestDay: Boolean,
+    val estimatedDurationMinutes: Int? = null,
+    val heroImageKey: String = "strength",
+    val updatedAtMillis: Long,
+)
+
+/**
+ * WEEK-SPECIFIC OVERRIDE EXERCISES:
+ * Exercises chosen for a specific week's day override (completely isolated from the reusable template).
+ */
+@Entity(
+    tableName = "weekly_override_exercises",
+    foreignKeys = [
+        ForeignKey(
+            entity = WeeklyScheduleOverrideEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["overrideId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["overrideId"])],
+)
+data class WeeklyOverrideExerciseEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val overrideId: Long,
+    val name: String,
+    val muscleGroup: String,
+    val targetSets: Int,
+    val targetReps: Int,
+    val loadType: String = ExerciseLoadType.EXTERNAL_WEIGHT.name,
+    val defaultWeight: Double? = null,
+    val weightUnit: String = WeightUnit.KG.name,
+    val sortOrder: Int = 0,
+    val restSeconds: Int = 90,
+    val catalogExerciseId: String? = null,
+    val notes: String = "",
+)
+
+/**
  * ACTUAL HISTORICAL RECORD: Immutable workout session snapshot.
  * Plan IDs are nullable / non-cascading so editing or deleting future plans NEVER alters history.
  */

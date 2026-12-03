@@ -22,7 +22,7 @@ import org.json.JSONObject
  *   custom exercises, historical session snapshots, and completed sets cleanly.
  */
 object TrainingBackupSerializer {
-    private const val BACKUP_SCHEMA_VERSION = 4
+    private const val BACKUP_SCHEMA_VERSION = 5
     private const val MAX_BACKUP_BYTES = 5 * 1024 * 1024 // 5 MB safety limit
     private const val MAX_PLANS = 100
     private const val MAX_SESSIONS = 2000
@@ -126,6 +126,44 @@ object TrainingBackupSerializer {
         }
         root.put("plans", plansArr)
 
+        val planNameById = snapshot.allPlans.associate { it.id to it.name }
+        val overridesArr = JSONArray()
+        snapshot.weeklyOverrides.forEach { ov ->
+            val ovExercisesArr = JSONArray()
+            ov.exercises.forEach { ex ->
+                ovExercisesArr.put(
+                    JSONObject().apply {
+                        put("name", ex.name)
+                        put("muscleGroup", ex.muscleGroup)
+                        put("targetSets", ex.targetSets)
+                        put("targetReps", ex.targetReps)
+                        put("loadType", ex.loadType.name)
+                        if (ex.defaultWeight != null) put("defaultWeight", ex.defaultWeight)
+                        put("weightUnit", ex.weightUnit.name)
+                        put("sortOrder", ex.sortOrder)
+                        put("restSeconds", ex.restSeconds)
+                        if (ex.catalogExerciseId != null) put("catalogExerciseId", ex.catalogExerciseId)
+                        if (ex.notes.isNotBlank()) put("notes", ex.notes)
+                    },
+                )
+            }
+            overridesArr.put(
+                JSONObject().apply {
+                    put("planName", planNameById[ov.planId] ?: "")
+                    put("weekStartIso", ov.weekStart.toIsoString())
+                    put("dayOfWeek", ov.dayOfWeek)
+                    put("title", ov.title)
+                    put("muscleGroups", ov.muscleGroups.joinToString(","))
+                    put("isRestDay", ov.isRestDay)
+                    if (ov.estimatedDurationMinutes != null) put("estimatedDurationMinutes", ov.estimatedDurationMinutes)
+                    put("heroImageKey", ov.heroImageKey)
+                    put("updatedAtMillis", ov.updatedAtMillis)
+                    put("exercises", ovExercisesArr)
+                },
+            )
+        }
+        root.put("weeklyOverrides", overridesArr)
+
         val sessionsArr = JSONArray()
         snapshot.allSessions.forEach { session ->
             val snapshotsArr = JSONArray()
@@ -189,7 +227,14 @@ object TrainingBackupSerializer {
         val customMuscleGroups: List<CustomMuscleGroupEntity>,
         val customExercises: List<CustomExerciseEntity>,
         val plans: List<ParsedPlan>,
+        val weeklyOverrides: List<ParsedWeeklyOverride> = emptyList(),
         val sessions: List<ParsedSession>,
+    )
+
+    data class ParsedWeeklyOverride(
+        val planName: String,
+        val entity: WeeklyScheduleOverrideEntity,
+        val exercises: List<WeeklyOverrideExerciseEntity>,
     )
 
     data class ParsedPlan(
@@ -469,6 +514,67 @@ object TrainingBackupSerializer {
                 }
             }
 
+            val parsedOverrides = mutableListOf<ParsedWeeklyOverride>()
+            root.optJSONArray("weeklyOverrides")?.let { arr ->
+                for (i in 0 until arr.length().coerceAtMost(500)) {
+                    val oObj = arr.optJSONObject(i) ?: continue
+                    val weekStart = TrainingDate.fromIsoStringOrNull(oObj.optString("weekStartIso"))?.startOfIsoWeek()
+                        ?: continue
+                    val dow = oObj.optInt("dayOfWeek", 1).coerceIn(1, 7)
+                    val isRest = oObj.optBoolean("isRestDay", false)
+                    val title = oObj.optString("title").trim().uppercase().ifBlank {
+                        if (isRest) "REST DAY" else "DAY $dow TRAINING"
+                    }.take(80)
+                    val estMin = if (oObj.has("estimatedDurationMinutes") && !oObj.isNull("estimatedDurationMinutes")) {
+                        oObj.optInt("estimatedDurationMinutes").takeIf { it > 0 }
+                    } else null
+                    val ovExercises = mutableListOf<WeeklyOverrideExerciseEntity>()
+                    oObj.optJSONArray("exercises")?.let { exArr ->
+                        for (eIdx in 0 until exArr.length().coerceAtMost(40)) {
+                            val eObj = exArr.optJSONObject(eIdx) ?: continue
+                            val exName = eObj.optString("name").trim().take(80)
+                            if (exName.isEmpty()) continue
+                            val lt = ExerciseLoadType.entries.firstOrNull { it.name == eObj.optString("loadType") }?.name
+                                ?: ExerciseLoadType.EXTERNAL_WEIGHT.name
+                            val wu = WeightUnit.entries.firstOrNull { it.name == eObj.optString("weightUnit") }?.name
+                                ?: WeightUnit.KG.name
+                            val wt = if (eObj.has("defaultWeight") && !eObj.isNull("defaultWeight")) {
+                                eObj.optDouble("defaultWeight").takeIf { !it.isNaN() && it > 0.0 }
+                            } else null
+                            ovExercises += WeeklyOverrideExerciseEntity(
+                                overrideId = 0,
+                                name = exName,
+                                muscleGroup = eObj.optString("muscleGroup", PresetMuscleGroup.CHEST.name).trim().uppercase().take(40),
+                                targetSets = eObj.optInt("targetSets", 3).coerceIn(1, 12),
+                                targetReps = eObj.optInt("targetReps", 10).coerceIn(1, 100),
+                                loadType = lt,
+                                defaultWeight = if (lt == ExerciseLoadType.EXTERNAL_WEIGHT.name) wt else null,
+                                weightUnit = wu,
+                                sortOrder = eIdx,
+                                restSeconds = eObj.optInt("restSeconds", 90).coerceIn(15, 600),
+                                catalogExerciseId = eObj.optString("catalogExerciseId").takeIf { it.isNotBlank() },
+                                notes = eObj.optString("notes", "").take(300),
+                            )
+                        }
+                    }
+                    parsedOverrides += ParsedWeeklyOverride(
+                        planName = oObj.optString("planName", "").trim().uppercase().take(80),
+                        entity = WeeklyScheduleOverrideEntity(
+                            planId = 0,
+                            weekStartIso = weekStart.toIsoString(),
+                            dayOfWeek = dow,
+                            title = title,
+                            muscleGroupsCsv = if (isRest) "" else oObj.optString("muscleGroups", "").take(200),
+                            isRestDay = isRest,
+                            estimatedDurationMinutes = if (isRest) null else estMin,
+                            heroImageKey = oObj.optString("heroImageKey", if (isRest) "recovery" else "strength").take(30),
+                            updatedAtMillis = oObj.optLong("updatedAtMillis", nowMillis),
+                        ),
+                        exercises = ovExercises,
+                    )
+                }
+            }
+
             if (parsedPlans.isEmpty() && parsedSessions.isEmpty() && customExercises.isEmpty() && customMuscles.isEmpty()) {
                 throw IllegalArgumentException("Backup JSON contains no restorable plans, sessions, or custom exercises.")
             }
@@ -479,6 +585,7 @@ object TrainingBackupSerializer {
                 customMuscleGroups = customMuscles,
                 customExercises = customExercises,
                 plans = parsedPlans,
+                weeklyOverrides = parsedOverrides,
                 sessions = parsedSessions,
             )
         }

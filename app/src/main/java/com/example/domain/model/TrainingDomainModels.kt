@@ -47,10 +47,40 @@ data class WorkoutDayPlan(
     val estimatedDurationMinutes: Int?,
     val heroImageKey: String,
     val exercises: List<PlannedExercise>,
+    val isWeekCustomized: Boolean = false,
+    val weekOverrideId: Long? = null,
 ) {
     val isIncompleteTrainingDay: Boolean
         get() = !isRestDay && exercises.isEmpty()
 }
+
+/**
+ * Week-specific override for a single day inside an ISO week (Monday [weekStart]).
+ * Completely isolated from the reusable plan template and from other weeks.
+ */
+data class WeeklyDayOverride(
+    val id: Long,
+    val planId: Long,
+    val weekStart: TrainingDate,
+    val dayOfWeek: Int, // 1=Mon..7=Sun
+    val title: String,
+    val muscleGroups: List<String>,
+    val isRestDay: Boolean,
+    val estimatedDurationMinutes: Int?,
+    val heroImageKey: String,
+    val exercises: List<PlannedExercise>,
+    val updatedAtMillis: Long,
+)
+
+/**
+ * Specification for muscle-first plan creation (no forced exercises during initial creation).
+ */
+data class DayMuscleAssignmentSpec(
+    val dayOfWeek: Int, // 1=Mon..7=Sun
+    val title: String = "",
+    val muscleGroups: List<String> = emptyList(),
+    val isRestDay: Boolean = false,
+)
 
 data class WorkoutPlan(
     val id: Long,
