@@ -4,6 +4,7 @@ import com.example.core.time.GreetingPeriod
 import com.example.core.time.TrainingDate
 import com.example.data.local.ExerciseLoadType
 import com.example.data.local.SessionStatus
+import com.example.data.local.SetType
 import com.example.data.local.WeightUnit
 
 data class UserProfile(
@@ -107,6 +108,21 @@ data class CompletedSetRecord(
     val loadType: ExerciseLoadType,
     val isPersonalRecord: Boolean,
     val completedAtMillis: Long,
+    val setType: SetType = SetType.WORKING,
+    val rpe: Double? = null,
+)
+
+data class BodyMeasurementRecord(
+    val id: Long,
+    val recordedDate: TrainingDate,
+    val weightKg: Double?,
+    val bodyFatPercent: Double?,
+    val waistCm: Double?,
+    val chestCm: Double?,
+    val armsCm: Double?,
+    val notes: String,
+    val recordedAtMillis: Long,
+    val isSampleData: Boolean = false,
 )
 
 data class SessionExerciseSnapshot(

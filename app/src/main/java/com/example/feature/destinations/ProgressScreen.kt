@@ -37,7 +37,6 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.designsystem.AnatomicalBodyMap
+import com.example.core.designsystem.AthleteProfilePillButton
 import com.example.core.designsystem.ConsistencyRadialGauge
 import com.example.core.designsystem.EditorialDivider
 import com.example.core.designsystem.EditorialScreenHeroBanner
@@ -80,7 +80,6 @@ import com.example.core.designsystem.EditorialSectionHeader
 import com.example.core.designsystem.EditorialStatusTag
 import com.example.core.designsystem.KineticSlidingSegmentedBar
 import com.example.core.designsystem.TrainingMotion
-import com.example.core.designsystem.TrainingTactileIconButton
 import com.example.core.designsystem.pressableScale
 import com.example.core.designsystem.rememberAnimatedMetricFloat
 import com.example.core.time.ClockProvider
@@ -108,6 +107,13 @@ import kotlin.math.roundToInt
 private enum class StrengthChartMetric(val label: String) {
     LOGGED_WEIGHT("LOGGED WEIGHT"),
     ESTIMATED_1RM("EST. 1RM (EPLEY)"),
+}
+
+private enum class ProgressSectionTab(val label: String) {
+    ALL("ALL"),
+    STRENGTH("STRENGTH"),
+    BODY("BODY"),
+    HISTORY("HISTORY"),
 }
 
 /**
@@ -139,9 +145,11 @@ fun ProgressDestinationScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val rawData by repository.dashboardDataFlow.collectAsStateWithLifecycle(initialValue = null)
+    val bodyMeasurements by repository.observeBodyMeasurements().collectAsStateWithLifecycle(initialValue = emptyList())
 
     val today = remember(clock) { clock.today() }
     var selectedRange by rememberSaveable { mutableStateOf(ProgressTimeRange.ALL_TIME) }
+    var selectedSectionTab by rememberSaveable { mutableStateOf(ProgressSectionTab.ALL) }
     var selectedChartExercise by rememberSaveable { mutableStateOf<String?>(null) }
     var chartMetric by rememberSaveable { mutableStateOf(StrengthChartMetric.LOGGED_WEIGHT) }
     var historyMode by rememberSaveable { mutableStateOf(HistoryViewMode.WEEKLY) }
@@ -287,20 +295,6 @@ fun ProgressDestinationScreen(
             key = "prog_gained_${selectedRange.name}",
         ).roundToInt()
 
-        val historySectionIndex = if (personalRecords.isNotEmpty()) 7 else 6
-        val activeJumpSection by remember(historySectionIndex) {
-            derivedStateOf {
-                val firstVisible = listState.firstVisibleItemIndex
-                when {
-                    firstVisible >= historySectionIndex -> "history"
-                    firstVisible >= 5 -> "muscles"
-                    firstVisible >= 4 -> "curve"
-                    firstVisible >= 3 -> "overload"
-                    else -> "overview"
-                }
-            }
-        }
-
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -319,9 +313,9 @@ fun ProgressDestinationScreen(
                     titleTestTag = "progress_focus_headline",
                     minHeight = 136.dp,
                     trailingActions = {
-                        TrainingTactileIconButton(
-                            icon = Icons.Filled.Person,
-                            contentDescription = "Open profile",
+                        AthleteProfilePillButton(
+                            displayName = data.userProfile.displayName,
+                            unitLabel = preferredUnit.label,
                             onClick = onOpenProfile,
                             modifier = Modifier.testTag("progress_profile_button"),
                         )
@@ -340,86 +334,27 @@ fun ProgressDestinationScreen(
                 )
             }
 
-            // 1b. Quick Section Jump Strip (instant smooth jump to any analytics section)
-            item(key = "progress_quick_jump_strip") {
+            // 1b. Clean Sub-Tab Switcher (ALL | STRENGTH | BODY | HISTORY) — eliminates endless scrolling!
+            item(key = "progress_section_tabs") {
                 Spacer(modifier = Modifier.height(10.dp))
-                val jumpTargets = remember(historySectionIndex) {
-                    listOf(
-                        Triple("overview", "OVERVIEW", 0),
-                        Triple("overload", "OVERLOAD", 3),
-                        Triple("curve", "CURVE", 4),
-                        Triple("muscles", "MUSCLES", 5),
-                        Triple("history", "HISTORY", historySectionIndex),
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    jumpTargets.forEach { (id, label, targetIndex) ->
-                        val isActive = activeJumpSection == id
-                        val jumpInteraction = remember { MutableInteractionSource() }
-                        val chipBg by animateColorAsState(
-                            targetValue = if (isActive) colors.accentSubtle else colors.secondarySurface,
-                            animationSpec = TrainingMotion.microTween(reducedMotion),
-                            label = "jump_bg_$id",
-                        )
-                        val chipBorder by animateColorAsState(
-                            targetValue = if (isActive) colors.accent.copy(alpha = 0.65f) else colors.divider,
-                            animationSpec = TrainingMotion.microTween(reducedMotion),
-                            label = "jump_border_$id",
-                        )
-                        val chipText by animateColorAsState(
-                            targetValue = if (isActive) colors.accent else colors.secondaryText,
-                            animationSpec = TrainingMotion.microTween(reducedMotion),
-                            label = "jump_text_$id",
-                        )
-                        Surface(
-                            color = chipBg,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, chipBorder),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 36.dp)
-                                .pressableScale(jumpInteraction, pressedScale = 0.93f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(
-                                    interactionSource = jumpInteraction,
-                                    indication = LocalIndication.current,
-                                    role = Role.Tab,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scope.launch {
-                                            if (reducedMotion) {
-                                                listState.scrollToItem(targetIndex)
-                                            } else {
-                                                listState.animateScrollToItem(targetIndex)
-                                            }
-                                        }
-                                    },
-                                )
-                                .testTag("progress_jump_$id"),
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = TrainingMonoStyles.microCaption,
-                                    color = chipText,
-                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                )
-                            }
-                        }
-                    }
-                }
+                KineticSlidingSegmentedBar(
+                    options = ProgressSectionTab.entries,
+                    selectedOption = selectedSectionTab,
+                    labelOf = { it.label },
+                    testTagOf = { "progress_tab_${it.name.lowercase()}" },
+                    onSelect = { selectedSectionTab = it },
+                    height = 42.dp,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
             }
 
+            val showStrengthSections = selectedSectionTab == ProgressSectionTab.ALL || selectedSectionTab == ProgressSectionTab.STRENGTH
+            val showBodySection = selectedSectionTab == ProgressSectionTab.ALL || selectedSectionTab == ProgressSectionTab.BODY
+            val showHistorySection = selectedSectionTab == ProgressSectionTab.ALL || selectedSectionTab == ProgressSectionTab.HISTORY
+
             // 2. Unified Strength Snapshot Card (Verdict + 3 Clean KPIs in one uncluttered card)
-            item(key = "progress_verdict_hero") {
+            if (showStrengthSections) {
+                item(key = "progress_verdict_hero") {
                 Spacer(modifier = Modifier.height(14.dp))
                 val accentBorder = when {
                     overloadSummary.progressedCount > 0 -> colors.accent.copy(alpha = 0.50f)
@@ -427,7 +362,7 @@ fun ProgressDestinationScreen(
                     else -> colors.divider
                 }
                 Surface(
-                    color = colors.secondarySurface,
+                    color = colors.secondarySurface.copy(alpha = 0.80f),
                     shape = RoundedCornerShape(22.dp),
                     border = BorderStroke(1.dp, accentBorder),
                     modifier = Modifier
@@ -603,9 +538,9 @@ fun ProgressDestinationScreen(
 
                     if (overloadSummary.items.isEmpty()) {
                         Surface(
-                            color = colors.secondarySurface,
+                            color = colors.secondarySurface.copy(alpha = 0.80f),
                             shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, colors.divider),
+                            border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.65f)),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
@@ -720,9 +655,9 @@ fun ProgressDestinationScreen(
 
                     if (strengthSeriesByExercise.isEmpty()) {
                         Surface(
-                            color = colors.secondarySurface,
+                            color = colors.secondarySurface.copy(alpha = 0.80f),
                             shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, colors.divider),
+                            border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.65f)),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
@@ -947,10 +882,40 @@ fun ProgressDestinationScreen(
                     }
                 }
             }
+            }
+
+            // 6b. BODYWEIGHT & MEASUREMENTS TRACKER (LOCAL ROOM PERSISTENCE)
+            if (showBodySection) {
+                item(key = "progress_body_measurements") {
+                    Spacer(modifier = Modifier.height(if (selectedSectionTab == ProgressSectionTab.BODY) 14.dp else 26.dp))
+                    BodyMeasurementsSection(
+                        measurements = bodyMeasurements,
+                        preferredUnit = preferredUnit,
+                        onLogMeasurement = { weightKg, bf, waist, chest, arms, notes ->
+                            scope.launch {
+                                repository.logBodyMeasurement(
+                                    recordedDate = today,
+                                    weightKg = weightKg,
+                                    bodyFatPercent = bf,
+                                    waistCm = waist,
+                                    chestCm = chest,
+                                    armsCm = arms,
+                                    notes = notes,
+                                )
+                            }
+                        },
+                        onDeleteMeasurement = { id ->
+                            scope.launch { repository.deleteBodyMeasurement(id) }
+                        },
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+            }
 
             // 7. COMPLETE HISTORY — WEEKLY, MONTHLY & INTERACTIVE CALENDAR
-            item(key = "progress_history_header") {
-                Spacer(modifier = Modifier.height(26.dp))
+            if (showHistorySection) {
+                item(key = "progress_history_header") {
+                Spacer(modifier = Modifier.height(if (selectedSectionTab == ProgressSectionTab.HISTORY) 14.dp else 26.dp))
                 Column(
                     modifier = Modifier
                         .padding(horizontal = 20.dp)
@@ -1096,6 +1061,7 @@ fun ProgressDestinationScreen(
                         )
                     }
                 }
+            }
             }
         }
     }

@@ -265,9 +265,9 @@ class Training21MigrationAndAcceptanceTest {
             sqlite.close()
         }
 
-        // 2. Open Room v5 on that exact file — Room executes MIGRATION_4_5 & validates full v5 schema!
+        // 2. Open Room v6 on that exact file — Room executes MIGRATION_4_5 + MIGRATION_5_6 & validates full schema!
         val migratedDb = Room.databaseBuilder(context, TrainingDatabase::class.java, dbName)
-            .addMigrations(TrainingDatabase.MIGRATION_4_5)
+            .addMigrations(TrainingDatabase.MIGRATION_4_5, TrainingDatabase.MIGRATION_5_6)
             .allowMainThreadQueries()
             .build()
         try {

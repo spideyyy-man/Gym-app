@@ -21,8 +21,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CompletedSetEntity::class,
         CustomMuscleGroupEntity::class,
         CustomExerciseEntity::class,
+        BodyMeasurementEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class TrainingDatabase : RoomDatabase() {
@@ -173,6 +174,36 @@ abstract class TrainingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE completed_sets ADD COLUMN setType TEXT NOT NULL DEFAULT 'WORKING'",
+                )
+                db.execSQL(
+                    "ALTER TABLE completed_sets ADD COLUMN rpe REAL",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS body_measurements (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        recordedDateIso TEXT NOT NULL,
+                        weightKg REAL,
+                        bodyFatPercent REAL,
+                        waistCm REAL,
+                        chestCm REAL,
+                        armsCm REAL,
+                        notes TEXT NOT NULL,
+                        recordedAtMillis INTEGER NOT NULL,
+                        isSampleData INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_body_measurements_recordedDateIso ON body_measurements (recordedDateIso)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: TrainingDatabase? = null
 
@@ -183,7 +214,7 @@ abstract class TrainingDatabase : RoomDatabase() {
                     TrainingDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { instance = it }
             }

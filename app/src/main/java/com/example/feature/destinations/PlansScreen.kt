@@ -42,7 +42,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.WarningAmber
@@ -69,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.designsystem.ActionButtonState
+import com.example.core.designsystem.AthleteProfilePillButton
 import com.example.core.designsystem.EditorialDivider
 import com.example.core.designsystem.EditorialScreenHeroBanner
 import com.example.core.designsystem.EditorialSectionHeader
@@ -98,6 +100,7 @@ import com.example.domain.model.ExerciseReferenceCatalog
 import com.example.domain.model.PlannedExercise
 import com.example.domain.model.PresetMuscleGroup
 import com.example.domain.model.PresetMuscleSubgroup
+import com.example.domain.model.StartWorkoutResult
 import com.example.domain.model.WorkoutDayPlan
 import com.example.domain.usecase.TrainingDashboardCalculators
 import com.example.ui.theme.TrainingMonoStyles
@@ -125,6 +128,8 @@ fun PlansDestinationScreen(
     onPlanCreatedReturnHome: () -> Unit,
     onBrowseExercisesForDay: (dayId: Long, primaryMuscleFilter: String?) -> Unit = { _, _ -> },
     onOpenProfile: () -> Unit = {},
+    onGoToWorkoutLog: () -> Unit = {},
+    onOpenActiveSession: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = TrainingTheme.colors
@@ -452,9 +457,8 @@ fun PlansDestinationScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
             .testTag("plans_destination_screen"),
-        containerColor = colors.background,
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { innerPadding ->
         Box(
@@ -527,14 +531,73 @@ fun PlansDestinationScreen(
                                         }
                                     }
                                 }
-                                TrainingTactileIconButton(
-                                    icon = Icons.Filled.Person,
-                                    contentDescription = "Open profile",
+                                AthleteProfilePillButton(
+                                    displayName = rawData?.userProfile?.displayName ?: "ATHLETE",
+                                    unitLabel = (rawData?.userProfile?.preferredUnit ?: WeightUnit.KG).label,
                                     onClick = onOpenProfile,
                                     modifier = Modifier.testTag("plans_profile_button"),
                                 )
                             },
                         )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            color = colors.elevatedSurface.copy(alpha = 0.78f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("plans_quick_guide"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = if (activePlan == null) "STEP 1 · PICK YOUR SPLIT" else "HOW PLANS WORK",
+                                        style = TrainingMonoStyles.microCaption,
+                                        color = colors.accent,
+                                    )
+                                    Text(
+                                        text = if (activePlan == null) {
+                                            "Pick a starter split below — your weekly workouts will fill in automatically."
+                                        } else {
+                                            "Tap any day below to edit muscles or add exercises. Ready to lift? Jump straight to Log."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText,
+                                    )
+                                }
+                                if (activePlan != null) {
+                                    Surface(
+                                        color = colors.accentSubtle,
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onGoToWorkoutLog()
+                                            }
+                                            .testTag("plans_guide_start_workout_button"),
+                                    ) {
+                                        Text(
+                                            text = "TRAIN →",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.accent,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         // Multi-plan switcher strip + Archived toggle
                         if (allPlans.size > 1 || archivedCount > 0) {
@@ -650,9 +713,9 @@ fun PlansDestinationScreen(
                             // TRAINING 2.1 Week-Specific vs Reusable Template Scope Bar
                             Spacer(modifier = Modifier.height(14.dp))
                             Surface(
-                                color = colors.secondarySurface,
+                                color = colors.secondarySurface.copy(alpha = 0.80f),
                                 shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, colors.divider),
+                                border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.65f)),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(
@@ -849,7 +912,7 @@ fun PlansDestinationScreen(
                             if (incompleteCount > 0) {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Surface(
-                                    color = colors.secondarySurface,
+                                    color = colors.secondarySurface.copy(alpha = 0.82f),
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
                                     modifier = Modifier
@@ -1324,6 +1387,32 @@ fun PlansDestinationScreen(
                                             color = colors.secondaryText,
                                         )
                                     } else {
+                                        if (day.exercises.isNotEmpty()) {
+                                            TrainingPrimaryButton(
+                                                text = "START ${day.title.uppercase().take(20)} NOW",
+                                                trailingIcon = Icons.Filled.PlayArrow,
+                                                onClick = {
+                                                    scope.launch {
+                                                        when (val res = repository.startWorkoutForDay(day.id, today)) {
+                                                            is StartWorkoutResult.OpenSession -> {
+                                                                onOpenActiveSession(res.sessionId)
+                                                            }
+                                                            is StartWorkoutResult.ActiveSessionConflict -> {
+                                                                snackbarHostState.showSnackbar(
+                                                                    "Finish or cancel \"${res.activeSessionTitle}\" first.",
+                                                                )
+                                                            }
+                                                            is StartWorkoutResult.Error -> {
+                                                                snackbarHostState.showSnackbar(res.message)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("start_plan_day_${day.dayOfWeek}"),
+                                            )
+                                        }
                                         if (day.exercises.isEmpty()) {
                                             Text(
                                                 text = "Muscles configured — no exercises locked in yet. Select exercises below or right before starting on the Log page.",

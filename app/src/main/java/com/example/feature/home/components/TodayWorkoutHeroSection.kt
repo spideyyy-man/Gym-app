@@ -75,14 +75,14 @@ fun TodayWorkoutHeroSection(
     val reducedMotion = TrainingTheme.reducedMotion
 
     val borderColor = when (heroState) {
-        is TodayHeroState.InProgress -> colors.accent.copy(alpha = 0.55f)
+        is TodayHeroState.InProgress -> colors.accent.copy(alpha = 0.58f)
         is TodayHeroState.IncompleteDay -> colors.warning.copy(alpha = 0.55f)
-        is TodayHeroState.Missed -> colors.warning.copy(alpha = 0.4f)
-        else -> colors.divider
+        is TodayHeroState.Missed -> colors.warning.copy(alpha = 0.42f)
+        else -> colors.glassBorder.copy(alpha = 0.72f)
     }
 
     Surface(
-        color = colors.secondarySurface,
+        color = colors.secondarySurface.copy(alpha = 0.80f),
         shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier
@@ -117,6 +117,7 @@ fun TodayWorkoutHeroSection(
 
                     is TodayHeroState.RestDay -> RestDayHeroContent(
                         state = state,
+                        onStartWorkout = onStartWorkout,
                         onOpenPlans = onOpenPlans,
                     )
 
@@ -208,7 +209,31 @@ private fun ScheduledHeroContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        if (state.workoutDay.exercises.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            val previewNames = state.workoutDay.exercises.take(3).joinToString(" · ") { it.name }
+            val overflowCount = (state.workoutDay.exercises.size - 3).coerceAtLeast(0)
+            val previewLine = if (overflowCount > 0) "$previewNames · +$overflowCount more" else previewNames
+            Text(
+                text = previewLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("hero_exercise_preview"),
+            )
+        } else {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Step-by-step live coach · automatic rest timer & set tracker",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         TrainingPrimaryButton(
             text = stringResource(R.string.cta_start_workout),
@@ -283,6 +308,7 @@ private fun IncompleteDayHeroContent(
 @Composable
 private fun RestDayHeroContent(
     state: TodayHeroState.RestDay,
+    onStartWorkout: (Long, TrainingDate) -> Unit,
     onOpenPlans: () -> Unit,
 ) {
     val colors = TrainingTheme.colors
@@ -369,6 +395,18 @@ private fun RestDayHeroContent(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+
+        if (nextDay != null && nextDay.exercises.isNotEmpty()) {
+            TrainingPrimaryButton(
+                text = "TRAIN EARLY · ${nextDay.title.uppercase().take(18)}",
+                onClick = { onStartWorkout(nextDay.id, state.date) },
+                trailingIcon = Icons.Filled.PlayArrow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("hero_rest_train_early_button"),
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+        }
 
         TrainingSecondaryButton(
             text = "VIEW WEEKLY PLAN",

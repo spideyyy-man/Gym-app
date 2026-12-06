@@ -20,6 +20,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -33,11 +37,15 @@ import com.example.core.designsystem.EditorialStaggerReveal
 import com.example.core.designsystem.TrainingSecondaryButton
 import com.example.core.time.TrainingDate
 import com.example.domain.model.RecentActivityFilter
+import com.example.domain.model.TodayHeroState
+import com.example.feature.home.components.GettingStartedJourneyCard
 import com.example.feature.home.components.MotivationalQuoteCarousel
+import com.example.feature.home.components.NextStepGuideStrip
 import com.example.feature.home.components.PersonalHeaderSection
 import com.example.feature.home.components.RecentActivitySection
 import com.example.feature.home.components.TodayWorkoutHeroSection
 import com.example.feature.home.components.WeeklyTimelineSection
+import com.example.ui.theme.TrainingMonoStyles
 import com.example.ui.theme.TrainingTheme
 
 /**
@@ -68,10 +76,13 @@ fun HomeDashboardScreen(
     onOpenAnalytics: (metricFocus: String) -> Unit,
     onSelectRecentFilter: (RecentActivityFilter) -> Unit,
     onViewAllHistory: () -> Unit,
+    onOpenWorkoutLog: () -> Unit = {},
+    onQuoteIndexChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = TrainingTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
+    var showNotificationsSheet by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -185,6 +196,80 @@ fun HomeDashboardScreen(
                     )
                 }
 
+                if (showNotificationsSheet) {
+                    val todayStatusLine = when (val hero = uiState.heroState) {
+                        is TodayHeroState.Scheduled -> "Scheduled today: ${hero.workoutDay.title} (${hero.exerciseCount} exercises)"
+                        is TodayHeroState.InProgress -> "In progress: ${hero.session.title} (${hero.completedExercisesCount}/${hero.totalExercisesCount} exercises · ${hero.totalSetsLogged} sets)"
+                        is TodayHeroState.Completed -> "Completed today: ${hero.session.title} · ${hero.totalSetsCount} sets logged"
+                        is TodayHeroState.RestDay -> "Today is a scheduled recovery day."
+                        is TodayHeroState.IncompleteDay -> "${hero.workoutDay.title} needs exercises added before starting."
+                        is TodayHeroState.Missed -> "Missed ${hero.missedWorkoutDay.title} — still available to log."
+                        is TodayHeroState.NoPlan -> "No weekly plan active yet — build one in Plans."
+                    }
+                    val consistencyText = uiState.performance.consistencyPercent?.let { " · $it% consistency" } ?: ""
+                    val weeklyLine = "This week: ${uiState.performance.completedSessionsThisWeek} completed session(s)$consistencyText"
+                    val latestPrLine = uiState.recentActivity
+                        .firstOrNull { it.personalRecordCount > 0 }
+                        ?.let { "Recent PRs: ${it.personalRecordCount} personal record(s) in ${it.title}" }
+                        ?: "Total sessions in logbook: ${uiState.totalHistoryCount}"
+
+                    AlertDialog(
+                        onDismissRequest = { showNotificationsSheet = false },
+                        containerColor = colors.elevatedSurface,
+                        modifier = Modifier.testTag("home_notifications_dialog"),
+                        title = {
+                            Text(
+                                text = "TRAINING BRIEFING",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.primaryText,
+                            )
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "TODAY'S READINESS",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.accent,
+                                )
+                                Text(
+                                    text = todayStatusLine,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.primaryText,
+                                )
+                                Text(
+                                    text = weeklyLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.secondaryText,
+                                )
+                                Text(
+                                    text = latestPrLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.secondaryText,
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = { showNotificationsSheet = false },
+                                modifier = Modifier.testTag("home_notifications_dismiss_button"),
+                            ) {
+                                Text("GOT IT", color = colors.accent)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    showNotificationsSheet = false
+                                    onOpenAnalytics("overview")
+                                },
+                                modifier = Modifier.testTag("home_notifications_progress_button"),
+                            ) {
+                                Text("VIEW PROGRESS", color = colors.secondaryText)
+                            }
+                        },
+                    )
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .widthIn(max = 840.dp)
@@ -198,17 +283,22 @@ fun HomeDashboardScreen(
                         PersonalHeaderSection(
                             header = uiState.header,
                             onProfileClick = onProfileClick,
-                            onNotificationsClick = onNotificationsClick,
+                            onNotificationsClick = {
+                                onNotificationsClick()
+                                showNotificationsSheet = true
+                            },
                         )
                     }
 
                     // Section B — Borderless Immersive Motivational Quote Canvas (3s infinite loop)
                     item(key = "section_quotes") {
                         Spacer(modifier = Modifier.height(2.dp))
-                        MotivationalQuoteCarousel()
+                        MotivationalQuoteCarousel(
+                            onQuoteIndexChanged = onQuoteIndexChanged,
+                        )
                     }
 
-                    // Section C — Today's Workout Status & Action
+                    // Section C — Today's Workout Status & Action (immediately above the fold)
                     item(key = "section_today_hero") {
                         Spacer(modifier = Modifier.height(8.dp))
                         TodayWorkoutHeroSection(
@@ -218,6 +308,37 @@ fun HomeDashboardScreen(
                             onResumeSession = onResumeWorkout,
                             onViewSummary = onViewSummary,
                             onOpenPlans = onCreateFirstPlan,
+                        )
+                    }
+
+                    // Section C2 — Smart "What To Do Next" Guided Coach Strip (only when non-redundant with Today Hero)
+                    if (uiState.heroState !is TodayHeroState.Scheduled) {
+                        item(key = "section_next_step_guide") {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            NextStepGuideStrip(
+                                heroState = uiState.heroState,
+                                totalHistoryCount = uiState.totalHistoryCount,
+                                onStartWorkout = onStartWorkout,
+                                onResumeWorkout = onResumeWorkout,
+                                onViewSummary = onViewSummary,
+                                onOpenPlans = onCreateFirstPlan,
+                                onOpenWorkoutLog = onOpenWorkoutLog,
+                                onOpenProgress = { onOpenAnalytics("overview") },
+                            )
+                        }
+                    }
+
+                    // Section C3 — Beginner 3-Step Getting Started Journey / Rest Day Quick Guide
+                    item(key = "section_getting_started_journey") {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        GettingStartedJourneyCard(
+                            heroState = uiState.heroState,
+                            totalHistoryCount = uiState.totalHistoryCount,
+                            onStartWorkout = onStartWorkout,
+                            onResumeWorkout = onResumeWorkout,
+                            onOpenPlans = onCreateFirstPlan,
+                            onOpenWorkoutLog = onOpenWorkoutLog,
+                            onOpenProgress = { onOpenAnalytics("overview") },
                         )
                     }
 

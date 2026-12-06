@@ -102,6 +102,7 @@ import com.example.feature.destinations.WorkoutLogDestinationScreen
 import com.example.feature.home.HomeDashboardScreen
 import com.example.feature.home.HomeNavigationEvent
 import com.example.feature.home.HomeViewModel
+import com.example.feature.home.components.CuratedAthleticQuotes
 import com.example.ui.theme.TrainingTheme
 import kotlinx.coroutines.delay
 
@@ -224,6 +225,7 @@ fun TrainingApp(
     var progressMetricFocus by rememberSaveable { mutableStateOf("overview") }
     var exploreTargetDayId by rememberSaveable { mutableStateOf<Long?>(null) }
     var exploreMuscleFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeHomeQuoteIndex by rememberSaveable { mutableStateOf(0) }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
@@ -268,7 +270,9 @@ fun TrainingApp(
                     navigateTopLevel(TrainingRoutes.PROGRESS)
                 }
                 HomeNavigationEvent.OpenProfile -> {
-                    navigateTopLevel(TrainingRoutes.PROFILE)
+                    navController.navigate(TrainingRoutes.PROFILE) {
+                        launchSingleTop = true
+                    }
                 }
             }
         }
@@ -290,6 +294,12 @@ fun TrainingApp(
         else -> CanvasAtmosphereMood.FORGE
     }
 
+    val quoteOverridePalette = if (currentRoute == null || currentRoute == TrainingRoutes.HOME) {
+        CuratedAthleticQuotes.paletteForIndex(activeHomeQuoteIndex)
+    } else {
+        null
+    }
+
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -297,6 +307,7 @@ fun TrainingApp(
 
         EditorialLivingCanvasBackground(
             mood = canvasMood,
+            overridePalette = quoteOverridePalette,
             modifier = Modifier.matchParentSize(),
         )
 
@@ -368,6 +379,8 @@ fun TrainingApp(
                             onOpenAnalytics = homeViewModel::onOpenAnalytics,
                             onSelectRecentFilter = homeViewModel::selectRecentActivityFilter,
                             onViewAllHistory = homeViewModel::onOpenHistory,
+                            onOpenWorkoutLog = { navigateTopLevel(TrainingRoutes.WORKOUT_LOG) },
+                            onQuoteIndexChanged = { activeHomeQuoteIndex = it },
                         )
                     }
 
@@ -398,7 +411,15 @@ fun TrainingApp(
                                 exploreMuscleFilter = primaryMuscle
                                 navigateTopLevel(TrainingRoutes.EXPLORE)
                             },
-                            onOpenProfile = { navigateTopLevel(TrainingRoutes.PROFILE) },
+                            onOpenProfile = {
+                                navController.navigate(TrainingRoutes.PROFILE) { launchSingleTop = true }
+                            },
+                            onGoToWorkoutLog = { navigateTopLevel(TrainingRoutes.WORKOUT_LOG) },
+                            onOpenActiveSession = { sessionId ->
+                                navController.navigate(TrainingRoutes.activeWorkout(sessionId)) {
+                                    launchSingleTop = true
+                                }
+                            },
                         )
                     }
 
@@ -412,7 +433,9 @@ fun TrainingApp(
                                 progressMetricFocus = "history"
                                 navigateTopLevel(TrainingRoutes.PROGRESS)
                             },
-                            onOpenProfile = { navigateTopLevel(TrainingRoutes.PROFILE) },
+                            onOpenProfile = {
+                                navController.navigate(TrainingRoutes.PROFILE) { launchSingleTop = true }
+                            },
                             onOpenSessionDetail = { sessionId ->
                                 navController.navigate(TrainingRoutes.sessionDetail(sessionId)) {
                                     launchSingleTop = true
@@ -429,12 +452,21 @@ fun TrainingApp(
                             onOpenSessionDetail = { sessionId ->
                                 navController.navigate(TrainingRoutes.sessionDetail(sessionId))
                             },
-                            onOpenProfile = { navigateTopLevel(TrainingRoutes.PROFILE) },
+                            onOpenProfile = {
+                                navController.navigate(TrainingRoutes.PROFILE) { launchSingleTop = true }
+                            },
                         )
                     }
 
                     composable(TrainingRoutes.PROFILE) {
-                        ProfileDestinationScreen(repository = repository)
+                        ProfileDestinationScreen(
+                            repository = repository,
+                            onNavigateBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTopLevel(TrainingRoutes.HOME)
+                                }
+                            },
+                        )
                     }
 
                     composable(
@@ -514,6 +546,11 @@ fun TrainingApp(
                             sessionId = sessionId,
                             repository = repository,
                             onNavigateBack = { navController.popBackStack() },
+                            onOpenActiveSession = { newSessionId ->
+                                navController.navigate(TrainingRoutes.activeWorkout(newSessionId)) {
+                                    launchSingleTop = true
+                                }
+                            },
                         )
                     }
                 }

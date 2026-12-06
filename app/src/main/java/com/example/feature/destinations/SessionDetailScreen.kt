@@ -23,12 +23,19 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,16 +48,22 @@ import com.example.core.designsystem.EditorialDivider
 import com.example.core.designsystem.EditorialScreenHeroBanner
 import com.example.core.designsystem.EditorialSectionHeader
 import com.example.core.designsystem.EditorialStatusTag
+import com.example.core.designsystem.TrainingPrimaryButton
+import com.example.core.designsystem.TrainingSecondaryButton
 import com.example.core.designsystem.TrainingTactileIconButton
 import com.example.data.local.ExerciseLoadType
 import com.example.data.local.SessionStatus
+import com.example.data.local.SetType
 import com.example.data.local.WeightUnit
 import com.example.data.repository.TrainingRepository
+import com.example.domain.model.CompletedSetRecord
 import com.example.domain.model.SessionExerciseSnapshot
+import com.example.domain.model.StartWorkoutResult
 import com.example.domain.usecase.ProgressiveOverloadAndHistoryCalculators
 import com.example.feature.home.components.formatDurationCompact
 import com.example.ui.theme.TrainingMonoStyles
 import com.example.ui.theme.TrainingTheme
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -63,20 +76,25 @@ fun SessionDetailScreen(
     sessionId: Long,
     repository: TrainingRepository,
     onNavigateBack: () -> Unit,
+    onOpenActiveSession: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = TrainingTheme.colors
+    val scope = rememberCoroutineScope()
     val session by repository.observeSessionRecord(sessionId)
         .collectAsStateWithLifecycle(initialValue = null)
     val allSessions by repository.observeAllSessionRecords()
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val dashboardRaw by repository.dashboardDataFlow.collectAsStateWithLifecycle(initialValue = null)
+    var showShareDialog by remember { mutableStateOf(false) }
+    var editingSetPair by remember { mutableStateOf<Pair<SessionExerciseSnapshot, CompletedSetRecord>?>(null) }
+    var repeatErrorMessage by remember { mutableStateOf<String?>(null) }
 
     BackHandler(onBack = onNavigateBack)
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("session_detail_screen"),
@@ -123,6 +141,38 @@ fun SessionDetailScreen(
             }
         }
 
+        if (showShareDialog) {
+            WorkoutSummaryShareDialog(
+                session = record,
+                athleteName = dashboardRaw?.userProfile?.displayName ?: "ATHLETE",
+                preferredUnit = dashboardRaw?.userProfile?.preferredUnit ?: sessionUnit,
+                onDismiss = { showShareDialog = false },
+            )
+        }
+
+        editingSetPair?.let { (parentExercise, targetSet) ->
+            EditLoggedSetDialog(
+                exerciseName = parentExercise.exerciseName,
+                set = targetSet,
+                onDismiss = { editingSetPair = null },
+                onSave = { reps, weight, unit, isPr, setType, rpe ->
+                    editingSetPair = null
+                    scope.launch {
+                        repository.updateCompletedSet(
+                            setId = targetSet.id,
+                            reps = reps,
+                            weight = weight,
+                            weightUnit = unit,
+                            isPersonalRecord = isPr,
+                            setType = setType,
+                            rpe = rpe,
+                            updateRpe = true,
+                        )
+                    }
+                },
+            )
+        }
+
         Column(
             modifier = Modifier
                 .widthIn(max = 840.dp)
@@ -133,18 +183,28 @@ fun SessionDetailScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TrainingTactileIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_navigate_back),
+                        onClick = onNavigateBack,
+                        horizontalNudgeDp = (-3).dp,
+                        modifier = Modifier.testTag("session_detail_back_button"),
+                    )
+                    Text(
+                        text = "SESSION DOSSIER",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.secondaryText,
+                    )
+                }
                 TrainingTactileIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.cd_navigate_back),
-                    onClick = onNavigateBack,
-                    horizontalNudgeDp = (-3).dp,
-                    modifier = Modifier.testTag("session_detail_back_button"),
-                )
-                Text(
-                    text = "SESSION DOSSIER",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.secondaryText,
+                    icon = Icons.Filled.Share,
+                    contentDescription = "Share workout summary card",
+                    iconTint = colors.accent,
+                    onClick = { showShareDialog = true },
+                    modifier = Modifier.testTag("session_detail_share_button"),
                 )
             }
 
@@ -240,8 +300,58 @@ fun SessionDetailScreen(
                     )
                 }
 
+                item(key = "session_primary_actions") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            TrainingPrimaryButton(
+                                text = "SHARE CARD",
+                                trailingIcon = Icons.Filled.Share,
+                                onClick = { showShareDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("session_detail_share_cta"),
+                            )
+                            if (record.exerciseSnapshots.any { !it.isSkipped }) {
+                                TrainingSecondaryButton(
+                                    text = "REPEAT",
+                                    leadingIcon = Icons.Filled.Replay,
+                                    onClick = {
+                                        repeatErrorMessage = null
+                                        scope.launch {
+                                            when (val res = repository.repeatCompletedSession(record)) {
+                                                is StartWorkoutResult.OpenSession -> onOpenActiveSession(res.sessionId)
+                                                is StartWorkoutResult.ActiveSessionConflict -> {
+                                                    repeatErrorMessage = "Finish or cancel \"${res.activeSessionTitle}\" first."
+                                                }
+                                                is StartWorkoutResult.Error -> {
+                                                    repeatErrorMessage = res.message
+                                                }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("session_detail_repeat_button"),
+                                )
+                            }
+                        }
+                        repeatErrorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.warning,
+                            )
+                        }
+                    }
+                }
+
                 item(key = "breakdown_header") {
-                    EditorialSectionHeader(eyebrow = "EXERCISE BREAKDOWN")
+                    EditorialSectionHeader(
+                        eyebrow = "EXERCISE BREAKDOWN · TAP PENCIL TO FIX TYPOS",
+                    )
                 }
 
                 itemsIndexed(record.exerciseSnapshots, key = { _, ex -> ex.id }) { idx, ex ->
@@ -328,23 +438,32 @@ fun SessionDetailScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(colors.secondarySurface)
+                                                    .background(colors.secondarySurface.copy(alpha = 0.80f))
+                                                    .border(1.dp, colors.glassBorder.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                Text(
-                                                    text = "SET ${set.setNumber}",
-                                                    style = TrainingMonoStyles.telemetrySmall,
-                                                    color = colors.secondaryText,
-                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = "SET ${set.setNumber}",
+                                                        style = TrainingMonoStyles.telemetrySmall,
+                                                        color = colors.secondaryText,
+                                                    )
+                                                    if (set.setType != SetType.WORKING) {
+                                                        SetTypeBadge(setType = set.setType)
+                                                    }
+                                                }
                                                 val loadLabel = if (set.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && set.weight != null) {
                                                     "${formatWeightTrimmed(set.weight)} ${set.weightUnit.label} × ${set.reps}"
                                                 } else {
                                                     "${set.loadType.name.replace("_", " ")} × ${set.reps}"
                                                 }
                                                 Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
                                                     Text(
@@ -352,6 +471,9 @@ fun SessionDetailScreen(
                                                         style = TrainingMonoStyles.telemetryLarge,
                                                         color = colors.primaryText,
                                                     )
+                                                    set.rpe?.let { loggedRpe ->
+                                                        RpeBadge(rpe = loggedRpe)
+                                                    }
                                                     if (set.isPersonalRecord) {
                                                         EditorialStatusTag(
                                                             label = "PR",
@@ -359,6 +481,32 @@ fun SessionDetailScreen(
                                                             contentColor = colors.accent,
                                                         )
                                                     }
+                                                    TrainingTactileIconButton(
+                                                        icon = Icons.Filled.Edit,
+                                                        contentDescription = "Edit set ${set.setNumber}",
+                                                        containerColor = colors.background.copy(alpha = 0.4f),
+                                                        iconTint = colors.secondaryText,
+                                                        pressedTint = colors.accent,
+                                                        buttonSize = 36.dp,
+                                                        iconSize = 15.dp,
+                                                        showBorder = false,
+                                                        onClick = { editingSetPair = ex to set },
+                                                        modifier = Modifier.testTag("session_edit_set_${set.id}"),
+                                                    )
+                                                    TrainingTactileIconButton(
+                                                        icon = Icons.Filled.DeleteOutline,
+                                                        contentDescription = "Delete set ${set.setNumber}",
+                                                        containerColor = colors.background.copy(alpha = 0.4f),
+                                                        iconTint = colors.mutedText,
+                                                        pressedTint = colors.warning,
+                                                        buttonSize = 36.dp,
+                                                        iconSize = 16.dp,
+                                                        showBorder = false,
+                                                        onClick = {
+                                                            scope.launch { repository.removeLoggedSet(set.id) }
+                                                        },
+                                                        modifier = Modifier.testTag("session_delete_set_${set.id}"),
+                                                    )
                                                 }
                                             }
                                         }

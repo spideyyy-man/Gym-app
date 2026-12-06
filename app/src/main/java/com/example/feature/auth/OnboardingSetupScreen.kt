@@ -77,12 +77,39 @@ import com.example.ui.theme.TrainingMonoStyles
 import com.example.ui.theme.TrainingTheme
 import kotlinx.coroutines.launch
 
-private enum class OnboardingPlanChoice(val title: String, val subtitle: String) {
-    ATHLETIC_5("5-DAY ANATOMICAL SPLIT", "Chest, Back, Shoulders, Arms, Legs & Core across 5 training days + 2 rest days"),
-    UPPER_LOWER_4("4-DAY UPPER / LOWER", "Balanced 4-day strength & hypertrophy structure with 3 recovery days"),
-    FULL_BODY_3("3-DAY FULL BODY", "High-efficiency compound foundation 3 days per week"),
-    SCRATCH("BUILD FROM SCRATCH", "Start with a clean 7-day empty schedule and pick your own muscles & exercises"),
-    SKIP("EXPLORE FIRST", "Enter with a blank dashboard — browse the 60 exercises and create a plan anytime"),
+private enum class OnboardingPlanChoice(
+    val title: String,
+    val subtitle: String,
+    val badge: String,
+    val highlightBadge: Boolean = false,
+) {
+    FULL_BODY_3(
+        title = "3-DAY FULL BODY",
+        subtitle = "3 workouts/week covering every muscle — ideal if you're just getting started",
+        badge = "BEST FOR BEGINNERS",
+        highlightBadge = true,
+    ),
+    UPPER_LOWER_4(
+        title = "4-DAY UPPER / LOWER",
+        subtitle = "Balanced 4-day strength & muscle plan with 3 recovery days",
+        badge = "MOST POPULAR",
+        highlightBadge = true,
+    ),
+    ATHLETIC_5(
+        title = "5-DAY ANATOMICAL SPLIT",
+        subtitle = "Chest, Back, Shoulders, Arms, Legs & Core across 5 training days + 2 rest days",
+        badge = "INTERMEDIATE",
+    ),
+    SCRATCH(
+        title = "BUILD FROM SCRATCH",
+        subtitle = "Start with a clean 7-day empty schedule and pick your own muscles & exercises",
+        badge = "CUSTOM",
+    ),
+    SKIP(
+        title = "EXPLORE FIRST",
+        subtitle = "Enter with a blank dashboard — browse the 60 exercises and create a plan anytime",
+        badge = "DECIDE LATER",
+    ),
 }
 
 /**
@@ -106,7 +133,7 @@ fun OnboardingSetupScreen(
         mutableStateOf(if (initialDisplayName == "ATHLETE") "" else initialDisplayName)
     }
     var selectedUnit by rememberSaveable { mutableStateOf(WeightUnit.KG) }
-    var selectedChoice by rememberSaveable { mutableStateOf(OnboardingPlanChoice.ATHLETIC_5) }
+    var selectedChoice by rememberSaveable { mutableStateOf(OnboardingPlanChoice.FULL_BODY_3) }
     var customPlanName by rememberSaveable { mutableStateOf("") }
     var finishState by remember { mutableStateOf(ActionButtonState.IDLE) }
 
@@ -123,7 +150,6 @@ fun OnboardingSetupScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -148,9 +174,9 @@ fun OnboardingSetupScreen(
                 else -> "READY TO TRAIN"
             }
             val stepHeroSubtitle = when (step) {
-                0 -> "Personalize your athlete profile and preferred weight unit."
-                1 -> "Start with an anatomical split, build from scratch, or explore first."
-                else -> "100% clean slate — every workout and PR from here is yours."
+                0 -> "Takes 20 seconds — pick your name and weight unit."
+                1 -> "New to the gym? Pick 3-Day Full Body — we'll tell you what to do each day."
+                else -> "Your schedule is set. Here's how your first workout works."
             }
 
             EditorialScreenHeroBanner(
@@ -280,6 +306,8 @@ fun OnboardingSetupScreen(
                                     PlanChoiceCard(
                                         title = choice.title,
                                         subtitle = choice.subtitle,
+                                        badge = choice.badge,
+                                        highlightBadge = choice.highlightBadge,
                                         icon = icon,
                                         selected = selectedChoice == choice,
                                         reducedMotion = reducedMotion,
@@ -340,6 +368,43 @@ fun OnboardingSetupScreen(
                                         } else {
                                             customPlanName.trim().ifBlank { selectedChoice.title }.uppercase()
                                         },
+                                    )
+                                }
+                            }
+
+                            // Clear "What Happens Next" beginner roadmap
+                            Surface(
+                                color = colors.elevatedSurface.copy(alpha = 0.80f),
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(1.dp, colors.divider),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("onboarding_what_next_card"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "WHAT HAPPENS NEXT",
+                                        style = TrainingMonoStyles.microCaption,
+                                        color = colors.accent,
+                                    )
+                                    NextRoadmapBullet(
+                                        number = "1",
+                                        text = if (selectedChoice == OnboardingPlanChoice.SKIP) {
+                                            "Open Plans anytime to pick a 3, 4, or 5-day starter routine."
+                                        } else {
+                                            "Tap START WORKOUT on Home — today's exercises are already lined up."
+                                        },
+                                    )
+                                    NextRoadmapBullet(
+                                        number = "2",
+                                        text = "Follow the live coach bar: log each set, let the rest timer guide you, then tap Next.",
+                                    )
+                                    NextRoadmapBullet(
+                                        number = "3",
+                                        text = "Check Progress to track strength PRs, body weight, and shareable summary cards.",
                                     )
                                 }
                             }
@@ -465,6 +530,8 @@ private fun UnitSelectionTile(
 private fun PlanChoiceCard(
     title: String,
     subtitle: String,
+    badge: String,
+    highlightBadge: Boolean,
     icon: ImageVector,
     selected: Boolean,
     reducedMotion: Boolean,
@@ -507,12 +574,23 @@ private fun PlanChoiceCard(
             tint = if (selected) colors.accent else colors.secondaryText,
             modifier = Modifier.size(22.dp),
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = if (selected) colors.accent else colors.primaryText,
-            )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (selected) colors.accent else colors.primaryText,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                EditorialStatusTag(
+                    label = badge,
+                    containerColor = if (highlightBadge) colors.accent.copy(alpha = 0.16f) else colors.elevatedSurface,
+                    contentColor = if (highlightBadge) colors.accent else colors.secondaryText,
+                )
+            }
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -527,6 +605,38 @@ private fun PlanChoiceCard(
                 modifier = Modifier.size(20.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun NextRoadmapBullet(
+    number: String,
+    text: String,
+) {
+    val colors = TrainingTheme.colors
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Surface(
+            color = colors.accentSubtle,
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+        ) {
+            Text(
+                text = number,
+                style = TrainingMonoStyles.microCaption,
+                color = colors.accent,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.primaryText,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 

@@ -441,6 +441,22 @@ interface TrainingDao {
         return StartSessionDbOutcome.CreatedNew(sessionId)
     }
 
+    // --- Bodyweight & Body Measurements ---
+    @Query("SELECT * FROM body_measurements ORDER BY recordedDateIso DESC, recordedAtMillis DESC")
+    fun observeAllBodyMeasurements(): Flow<List<BodyMeasurementEntity>>
+
+    @Query("SELECT * FROM body_measurements ORDER BY recordedDateIso DESC, recordedAtMillis DESC")
+    suspend fun getAllBodyMeasurementsSync(): List<BodyMeasurementEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBodyMeasurement(measurement: BodyMeasurementEntity): Long
+
+    @Query("DELETE FROM body_measurements WHERE id = :id")
+    suspend fun deleteBodyMeasurementById(id: Long)
+
+    @Query("DELETE FROM body_measurements")
+    suspend fun deleteAllBodyMeasurements()
+
     // --- Cleanup / Reset Helpers ---
     @Query("DELETE FROM workout_plans")
     suspend fun deleteAllPlans()

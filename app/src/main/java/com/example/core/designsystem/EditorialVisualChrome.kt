@@ -96,6 +96,7 @@ fun EditorialScreenHeroBanner(
     subtitle: String? = null,
     titleTestTag: String? = null,
     minHeight: Dp = 148.dp,
+    leadingAction: (@Composable () -> Unit)? = null,
     badgeContent: (@Composable () -> Unit)? = null,
     trailingActions: (@Composable RowScope.() -> Unit)? = null,
     bottomSlot: (@Composable () -> Unit)? = null,
@@ -206,6 +207,9 @@ fun EditorialScreenHeroBanner(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
+                        if (leadingAction != null) {
+                            leadingAction()
+                        }
                         Box(
                             modifier = Modifier
                                 .width(3.dp)
@@ -461,116 +465,149 @@ fun FloatingAuthSuccessBanner(
 }
 
 /**
- * Subtle screen-tuned ambient color palette for the living atmospheric studio canvas.
+ * Disciplined monochromatic / analogous atmospheric palette for studio lighting.
+ * Every color belongs to ONE unified emotional temperature — never competing crayon hues.
  */
-enum class CanvasAtmosphereMood(
+data class CanvasAtmospherePalette(
+    val baseTop: Color,
+    val baseMid: Color,
+    val baseBottom: Color,
     val primaryGlow: Color,
     val secondaryGlow: Color,
     val lowerGlow: Color,
+)
+
+/**
+ * Refined screen-tuned monochromatic studio moods.
+ */
+enum class CanvasAtmosphereMood(
+    val palette: CanvasAtmospherePalette,
 ) {
+    /** Sharp pre-dawn focus — matte carbon + restrained chartreuse key light. */
     FORGE(
-        primaryGlow = Color(0xFFC8FF00),
-        secondaryGlow = Color(0xFF3B82F6),
-        lowerGlow = Color(0xFF22C55E),
+        CanvasAtmospherePalette(
+            baseTop = Color(0xFF090A08),
+            baseMid = Color(0xFF0E110B),
+            baseBottom = Color(0xFF080907),
+            primaryGlow = Color(0xFFB8E600),
+            secondaryGlow = Color(0xFF4D6614),
+            lowerGlow = Color(0xFF7FA31A),
+        ),
     ),
+    /** Methodical planning — deep architectural slate + brushed arctic steel. */
     ARCHITECT(
-        primaryGlow = Color(0xFF60A5FA),
-        secondaryGlow = Color(0xFFC8FF00),
-        lowerGlow = Color(0xFF6366F1),
+        CanvasAtmospherePalette(
+            baseTop = Color(0xFF080B10),
+            baseMid = Color(0xFF0D131D),
+            baseBottom = Color(0xFF07090D),
+            primaryGlow = Color(0xFF7EA8D6),
+            secondaryGlow = Color(0xFF2B4666),
+            lowerGlow = Color(0xFF4A6F99),
+        ),
     ),
+    /** Warm tungsten gym iron — smoked espresso-obsidian + brushed bronze. */
     ARENA(
-        primaryGlow = Color(0xFFC8FF00),
-        secondaryGlow = Color(0xFFF59E0B),
-        lowerGlow = Color(0xFF38BDF8),
+        CanvasAtmospherePalette(
+            baseTop = Color(0xFF0C0A08),
+            baseMid = Color(0xFF14100C),
+            baseBottom = Color(0xFF090806),
+            primaryGlow = Color(0xFFD4A359),
+            secondaryGlow = Color(0xFF7A5428),
+            lowerGlow = Color(0xFF9C7139),
+        ),
     ),
+    /** Analytical clarity & recovery — deep mineral pine + smoked eucalyptus. */
     TELEMETRY(
-        primaryGlow = Color(0xFF34D399),
-        secondaryGlow = Color(0xFFC8FF00),
-        lowerGlow = Color(0xFF3B82F6),
+        CanvasAtmospherePalette(
+            baseTop = Color(0xFF070D0B),
+            baseMid = Color(0xFF0C1713),
+            baseBottom = Color(0xFF060A09),
+            primaryGlow = Color(0xFF52B788),
+            secondaryGlow = Color(0xFF1E523D),
+            lowerGlow = Color(0xFF367A5D),
+        ),
     ),
+    /** Anatomical reference studio — neutral graphite + cool titanium moonlight. */
     STUDIO(
-        primaryGlow = Color(0xFF38BDF8),
-        secondaryGlow = Color(0xFFA3E635),
-        lowerGlow = Color(0xFF818CF8),
+        CanvasAtmospherePalette(
+            baseTop = Color(0xFF0A0B0E),
+            baseMid = Color(0xFF12141A),
+            baseBottom = Color(0xFF08090B),
+            primaryGlow = Color(0xFFCBD5E1),
+            secondaryGlow = Color(0xFF475569),
+            lowerGlow = Color(0xFF94A3B8),
+        ),
     ),
+    /** Athlete dossier — smoked charcoal + warm platinum sheen. */
     DOSSIER(
-        primaryGlow = Color(0xFFE2E8F0),
-        secondaryGlow = Color(0xFFC8FF00),
-        lowerGlow = Color(0xFF475569),
+        CanvasAtmospherePalette(
+            baseTop = Color(0xFF0B0B0C),
+            baseMid = Color(0xFF131316),
+            baseBottom = Color(0xFF08080A),
+            primaryGlow = Color(0xFFD6D3CE),
+            secondaryGlow = Color(0xFF52525B),
+            lowerGlow = Color(0xFF8C8984),
+        ),
     ),
 }
 
 /**
- * Living Architectural Studio Canvas rendered behind every screen in TRAINING.
+ * Architectural Studio Canvas rendered behind every screen in TRAINING.
  *
- * Replaces flat solid black gaps between cards with layered obsidian-slate tonal depth,
- * multi-zone drifting ambient light blooms (top, mid, and lower viewport), diagonal skylight
- * beams, a precision telemetry micro-dot matrix, and subtle rising chalk-dust motes.
+ * Uses disciplined, gallery-grade monochromatic lighting rather than scattered multi-color blobs:
+ * - Deep velvety mood-tinted obsidian wash
+ * - Cohesive overhead directional studio key-light dome
+ * - Calm analogous shadow-fill wash for card-gap depth
+ * - Restrained horizon floor reflection at the base
+ * - Single subtle skylight shaft, ultra-fine milled micro-dot grid, and sparse drifting dust motes
  *
+ * Smoothly transitions all tones in sync with the active Home quote via [overridePalette].
  * Strictly honors `TrainingTheme.reducedMotion` (zero running infinite animations when enabled).
  */
 @Composable
 fun EditorialLivingCanvasBackground(
     mood: CanvasAtmosphereMood = CanvasAtmosphereMood.FORGE,
+    overridePalette: CanvasAtmospherePalette? = null,
     modifier: Modifier = Modifier,
 ) {
     val reducedMotion = TrainingTheme.reducedMotion
+    val targetPalette = overridePalette ?: mood.palette
+    val colorAnimSpec = tween<Color>(durationMillis = if (reducedMotion) 0 else 950, easing = FastOutSlowInEasing)
 
-    val primaryGlow by animateColorAsState(
-        targetValue = mood.primaryGlow,
-        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 900),
-        label = "canvas_primary_glow",
-    )
-    val secondaryGlow by animateColorAsState(
-        targetValue = mood.secondaryGlow,
-        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 900),
-        label = "canvas_secondary_glow",
-    )
-    val lowerGlow by animateColorAsState(
-        targetValue = mood.lowerGlow,
-        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 900),
-        label = "canvas_lower_glow",
-    )
+    val baseTop by animateColorAsState(targetValue = targetPalette.baseTop, animationSpec = colorAnimSpec, label = "canvas_base_top")
+    val baseMid by animateColorAsState(targetValue = targetPalette.baseMid, animationSpec = colorAnimSpec, label = "canvas_base_mid")
+    val baseBottom by animateColorAsState(targetValue = targetPalette.baseBottom, animationSpec = colorAnimSpec, label = "canvas_base_bottom")
+    val primaryGlow by animateColorAsState(targetValue = targetPalette.primaryGlow, animationSpec = colorAnimSpec, label = "canvas_primary_glow")
+    val secondaryGlow by animateColorAsState(targetValue = targetPalette.secondaryGlow, animationSpec = colorAnimSpec, label = "canvas_secondary_glow")
+    val lowerGlow by animateColorAsState(targetValue = targetPalette.lowerGlow, animationSpec = colorAnimSpec, label = "canvas_lower_glow")
 
-    val driftA: Float
-    val driftB: Float
+    val breathPhase: Float
     val motePhase: Float
 
     if (reducedMotion) {
-        driftA = 0.25f
-        driftB = 0.60f
+        breathPhase = 0.25f
         motePhase = 0.35f
     } else {
         val infinite = rememberInfiniteTransition(label = "living_canvas_atmosphere")
-        val a by infinite.animateFloat(
+        val breath by infinite.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 18_000, easing = LinearEasing),
+                animation = tween(durationMillis = 20_000, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
-            label = "canvas_drift_a",
+            label = "canvas_studio_breath",
         )
-        val b by infinite.animateFloat(
+        val m by infinite.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 26_000, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
-            label = "canvas_drift_b",
-        )
-        val m by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 22_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
             label = "canvas_mote_phase",
         )
-        driftA = a
-        driftB = b
+        breathPhase = breath
         motePhase = m
     }
 
@@ -583,114 +620,99 @@ fun EditorialLivingCanvasBackground(
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
 
-        // 1. Rich obsidian-slate architectural depth gradient (replaces dead flat black)
+        // 1. Unified velvety obsidian base tinted subtly to the active emotional temperature
         drawRect(
             brush = Brush.verticalGradient(
-                0.00f to Color(0xFF0B0E14),
-                0.35f to Color(0xFF10151F),
-                0.70f to Color(0xFF0C1018),
-                1.00f to Color(0xFF0A0D13),
+                0.00f to baseTop,
+                0.42f to baseMid,
+                0.78f to baseTop,
+                1.00f to baseBottom,
             ),
         )
 
-        val angleA = (driftA * 2.0 * PI)
-        val angleB = (driftB * 2.0 * PI)
+        val angle = breathPhase * 2.0 * PI
+        val gentleShiftX = cos(angle).toFloat() * w * 0.035f
+        val gentleBreath = 0.94f + 0.06f * sin(angle).toFloat()
 
-        // 2. Upper-right breathing studio accent bloom
-        val topOrbCenter = Offset(
-            x = w * (0.82f + 0.10f * cos(angleA).toFloat()),
-            y = h * (0.14f + 0.06f * sin(angleA).toFloat()),
+        // 2. Architectural overhead key-light dome (broad, cohesive top-right studio illumination)
+        val keyLightCenter = Offset(
+            x = w * 0.72f + gentleShiftX,
+            y = h * 0.06f,
         )
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    primaryGlow.copy(alpha = 0.14f),
-                    primaryGlow.copy(alpha = 0.05f),
+                    primaryGlow.copy(alpha = 0.16f * gentleBreath),
+                    secondaryGlow.copy(alpha = 0.11f),
                     Color.Transparent,
                 ),
-                center = topOrbCenter,
-                radius = w * 0.88f,
+                center = keyLightCenter,
+                radius = w * 1.15f,
             ),
-            center = topOrbCenter,
-            radius = w * 0.88f,
+            center = keyLightCenter,
+            radius = w * 1.15f,
         )
 
-        // 3. Mid-left cool architectural steel-cobalt bloom (lights up card gaps mid-page)
-        val midOrbCenter = Offset(
-            x = w * (0.14f + 0.11f * sin(angleB).toFloat()),
-            y = h * (0.52f + 0.08f * cos(angleB).toFloat()),
+        // 3. Calm mid-canvas shadow-fill wash (strictly same monochromatic family for smooth card-gap depth)
+        val fillLightCenter = Offset(
+            x = w * 0.18f - gentleShiftX * 0.7f,
+            y = h * 0.54f,
         )
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    secondaryGlow.copy(alpha = 0.14f),
-                    secondaryGlow.copy(alpha = 0.05f),
+                    secondaryGlow.copy(alpha = 0.16f),
+                    secondaryGlow.copy(alpha = 0.06f),
                     Color.Transparent,
                 ),
-                center = midOrbCenter,
-                radius = w * 0.92f,
+                center = fillLightCenter,
+                radius = w * 1.05f,
             ),
-            center = midOrbCenter,
-            radius = w * 0.92f,
+            center = fillLightCenter,
+            radius = w * 1.05f,
         )
 
-        // 4. Lower-right studio floor rim bloom (keeps the bottom of long pages alive)
-        val lowerOrbCenter = Offset(
-            x = w * (0.84f - 0.12f * cos(angleB).toFloat()),
-            y = h * (0.86f + 0.05f * sin(angleA).toFloat()),
+        // 4. Restrained horizon floor bounce anchored cleanly along the lower viewport edge
+        val floorCenter = Offset(
+            x = w * 0.56f + gentleShiftX * 0.5f,
+            y = h * 0.98f,
         )
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    lowerGlow.copy(alpha = 0.13f),
-                    lowerGlow.copy(alpha = 0.04f),
+                    lowerGlow.copy(alpha = 0.14f),
+                    secondaryGlow.copy(alpha = 0.06f),
                     Color.Transparent,
                 ),
-                center = lowerOrbCenter,
-                radius = w * 0.85f,
+                center = floorCenter,
+                radius = w * 0.95f,
             ),
-            center = lowerOrbCenter,
-            radius = w * 0.85f,
+            center = floorCenter,
+            radius = w * 0.95f,
         )
 
-        // 5. Soft angled concrete-gym skylight shafts sweeping diagonally across the canvas
-        val beamShift = sin(angleA).toFloat() * w * 0.04f
-        val shaft1 = Path().apply {
-            moveTo(w * 0.18f + beamShift, 0f)
-            lineTo(w * 0.44f + beamShift, 0f)
-            lineTo(w * 0.06f + beamShift, h)
-            lineTo(-w * 0.18f + beamShift, h)
+        // 5. Single restrained diagonal skylight wash (purely monochrome key-light tint)
+        val shaftShift = sin(angle).toFloat() * w * 0.025f
+        val skylight = Path().apply {
+            moveTo(w * 0.42f + shaftShift, 0f)
+            lineTo(w * 0.82f + shaftShift, 0f)
+            lineTo(w * 0.34f + shaftShift, h)
+            lineTo(-w * 0.04f + shaftShift, h)
             close()
         }
         drawPath(
-            path = shaft1,
+            path = skylight,
             brush = Brush.verticalGradient(
-                0.0f to Color.White.copy(alpha = 0.032f),
-                0.5f to primaryGlow.copy(alpha = 0.024f),
+                0.0f to primaryGlow.copy(alpha = 0.036f),
+                0.55f to secondaryGlow.copy(alpha = 0.022f),
                 1.0f to Color.Transparent,
             ),
         )
 
-        val shaft2 = Path().apply {
-            moveTo(w * 0.72f - beamShift, 0f)
-            lineTo(w * 0.98f - beamShift, 0f)
-            lineTo(w * 0.56f - beamShift, h)
-            lineTo(w * 0.34f - beamShift, h)
-            close()
-        }
-        drawPath(
-            path = shaft2,
-            brush = Brush.verticalGradient(
-                0.0f to Color.Transparent,
-                0.45f to secondaryGlow.copy(alpha = 0.030f),
-                1.0f to Color.White.copy(alpha = 0.018f),
-            ),
-        )
-
-        // 6. Precision architectural telemetry micro-dot matrix (crisp, subtle tactile grid)
-        val dotSpacing = 26.dp.toPx()
-        val dotRadius = 1.05.dp.toPx()
-        val dotColor = Color(0xFFE2E8F0).copy(alpha = 0.065f)
+        // 6. Ultra-fine milled micro-dot grid (subtle anodized architectural texture)
+        val dotSpacing = 28.dp.toPx()
+        val dotRadius = 0.95.dp.toPx()
+        val dotColor = primaryGlow.copy(alpha = 0.042f)
         var y = dotSpacing * 0.5f
         while (y < h) {
             var x = dotSpacing * 0.5f
@@ -705,20 +727,96 @@ fun EditorialLivingCanvasBackground(
             y += dotSpacing
         }
 
-        // 7. Delicate rising atmospheric chalk-dust motes
-        val moteSeeds = floatArrayOf(0.08f, 0.17f, 0.29f, 0.41f, 0.53f, 0.64f, 0.76f, 0.88f, 0.23f, 0.71f)
+        // 7. Sparse, calm drifting dust motes tinted strictly to the active key light
+        val moteSeeds = floatArrayOf(0.14f, 0.31f, 0.48f, 0.66f, 0.83f, 0.24f, 0.74f)
         moteSeeds.forEachIndexed { idx, xNorm ->
-            val yNorm = ((idx * 0.137f + 1f - motePhase) % 1f + 1f) % 1f
-            val swayX = sin((motePhase * 2.0 * PI) + idx * 1.3).toFloat() * 10.dp.toPx()
+            val yNorm = ((idx * 0.163f + 1f - motePhase) % 1f + 1f) % 1f
+            val swayX = sin((motePhase * 2.0 * PI) + idx * 1.4).toFloat() * 8.dp.toPx()
             val moteCenter = Offset(x = w * xNorm + swayX, y = h * yNorm)
             val edgeFade = sin(yNorm * PI).toFloat().coerceIn(0f, 1f)
-            val tint = if (idx % 3 == 0) primaryGlow else Color.White
+            val tint = if (idx % 2 == 0) primaryGlow else Color.White
             drawCircle(
-                color = tint.copy(alpha = 0.16f * edgeFade),
-                radius = (1.3f + (idx % 3) * 0.55f).dp.toPx(),
+                color = tint.copy(alpha = 0.12f * edgeFade),
+                radius = (1.15f + (idx % 2) * 0.45f).dp.toPx(),
                 center = moteCenter,
             )
         }
     }
 }
+
+/**
+ * Cohesive athlete identity & unit pill for top-level screen headers, replacing anonymous person icons.
+ * Displays initials + active weight unit (e.g. `MV · KG`) inside a 48dp accessible frosted-glass touch target.
+ */
+@Composable
+fun AthleteProfilePillButton(
+    displayName: String,
+    unitLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TrainingTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val initials = remember(displayName) {
+        displayName
+            .trim()
+            .split(" ")
+            .filter { it.isNotEmpty() }
+            .take(2)
+            .joinToString("") { it.first().uppercase() }
+            .ifEmpty { "TR" }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .pressableScale(interactionSource, pressedScale = 0.90f, pressDepthDp = 1.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            ),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(colors.glassSurface)
+                .border(1.dp, colors.accent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                .padding(start = 5.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(colors.accentSubtle)
+                    .border(1.dp, colors.accent.copy(alpha = 0.7f), CircleShape),
+            ) {
+                Text(
+                    text = initials,
+                    style = TrainingMonoStyles.microCaption,
+                    color = colors.accent,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+            Text(
+                text = unitLabel.uppercase(),
+                style = TrainingMonoStyles.microCaption,
+                color = colors.primaryText,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 

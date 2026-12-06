@@ -24,15 +24,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FitnessCenter
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -55,12 +58,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.designsystem.ActionButtonState
 import com.example.core.designsystem.AnatomicalExerciseAnimationCanvas
+import com.example.core.designsystem.AthleteProfilePillButton
 import com.example.core.designsystem.EditorialScreenHeroBanner
 import com.example.core.designsystem.EditorialSectionHeader
 import com.example.core.designsystem.EditorialStatusTag
 import com.example.core.designsystem.TrainingPrimaryButton
 import com.example.core.designsystem.TrainingSecondaryButton
-import com.example.core.designsystem.TrainingTactileIconButton
 import com.example.core.designsystem.pressableScale
 import com.example.core.time.ClockProvider
 import com.example.data.local.ExerciseLoadType
@@ -336,20 +339,21 @@ fun WorkoutLogDestinationScreen(
             contentPadding = PaddingValues(top = 20.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // 1. Cinematic Workout Arena Masthead
+            // 1. Cinematic Workout Arena Masthead with clear "Next Step" guidance
             item(key = "log_hub_header") {
                 val logSubtitle = when {
-                    completedTodaySession != null -> "Session locked in · ready for extra work or review"
-                    effectiveToday == null -> "Pick quick custom exercises or configure your weekly split"
-                    effectiveToday.isRestDay -> "Scheduled recovery day · quick session still available"
-                    else -> "${effectiveToday.muscleGroups.joinToString(" · ").ifBlank { effectiveToday.title }} · ${effectiveToday.exercises.size} lifts"
+                    completedTodaySession != null -> "Next: Review your summary card or tap Quick Custom for extra work"
+                    effectiveToday == null -> "Next: Tap Quick Custom below, or pick a weekly split in Plans"
+                    effectiveToday.isRestDay -> "Recovery day · Enjoy your rest or tap Quick Custom for a bonus session"
+                    effectiveToday.exercises.isEmpty() -> "Next: Tap Select Exercises below to add lifts, then start"
+                    else -> "Next: Tap Start Workout below — live coach guides every set (${effectiveToday.exercises.size} lifts)"
                 }
                 EditorialScreenHeroBanner(
                     imageRes = R.drawable.img_quote_gym_backdrop_1796199311622,
                     eyebrow = today.fullEditorialDate().uppercase(),
                     title = "WORKOUT LOG",
                     subtitle = logSubtitle,
-                    minHeight = 118.dp,
+                    minHeight = 114.dp,
                     badgeContent = {
                         EditorialStatusTag(
                             label = workoutStatusLabel,
@@ -358,9 +362,9 @@ fun WorkoutLogDestinationScreen(
                         )
                     },
                     trailingActions = {
-                        TrainingTactileIconButton(
-                            icon = Icons.Filled.Person,
-                            contentDescription = "Open profile",
+                        AthleteProfilePillButton(
+                            displayName = data.userProfile.displayName,
+                            unitLabel = data.userProfile.preferredUnit.label,
                             onClick = onOpenProfile,
                             modifier = Modifier.testTag("log_hub_profile_button"),
                         )
@@ -369,11 +373,191 @@ fun WorkoutLogDestinationScreen(
                 )
             }
 
+            // 1B. Training Arena Fast Launch & 1-Tap Repeat Strip (distinct from Home)
+            item(key = "log_hub_fast_launch") {
+                val repeatableSessions = remember(data.allSessions) {
+                    data.allSessions
+                        .filter { it.status == SessionStatus.COMPLETED && it.exerciseSnapshots.isNotEmpty() }
+                        .sortedByDescending { it.completedAtMillis ?: it.startedAtMillis }
+                        .distinctBy { it.title.trim().uppercase() }
+                        .take(3)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .testTag("log_hub_fast_launch_section"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "FAST LAUNCH  ·  1-TAP ARENA",
+                        style = TrainingMonoStyles.microCaption,
+                        color = colors.mutedText,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val emptyInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            color = colors.accent,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .pressableScale(emptyInteraction, pressedScale = 0.94f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(
+                                    interactionSource = emptyInteraction,
+                                    indication = LocalIndication.current,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        statusBannerError = null
+                                        scope.launch {
+                                            val result = repository.startEmptyWorkout(scheduledDate = today)
+                                            if (result is StartWorkoutResult.Error) {
+                                                statusBannerError = result.message
+                                            }
+                                        }
+                                    },
+                                )
+                                .testTag("log_hub_empty_workout_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Start empty workout",
+                                    tint = colors.onAccent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "EMPTY WORKOUT",
+                                        style = TrainingMonoStyles.telemetrySmall,
+                                        color = colors.onAccent,
+                                    )
+                                    Text(
+                                        text = "ADD LIFTS LIVE",
+                                        style = TrainingMonoStyles.microCaption,
+                                        color = colors.onAccent.copy(alpha = 0.85f),
+                                    )
+                                }
+                            }
+                        }
+
+                        val customInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            color = colors.accentSubtle,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .pressableScale(customInteraction, pressedScale = 0.94f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(
+                                    interactionSource = customInteraction,
+                                    indication = LocalIndication.current,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showQuickCustomWorkoutDialog = true
+                                    },
+                                )
+                                .testTag("log_hub_fast_custom_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Bolt,
+                                    contentDescription = "Quick custom workout",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "QUICK CUSTOM",
+                                        style = TrainingMonoStyles.telemetrySmall,
+                                        color = colors.accent,
+                                    )
+                                    Text(
+                                        text = "PICK ANY LIFTS",
+                                        style = TrainingMonoStyles.microCaption,
+                                        color = colors.secondaryText,
+                                    )
+                                }
+                            }
+                        }
+
+                        repeatableSessions.forEach { past ->
+                            val repeatInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                color = colors.secondarySurface.copy(alpha = 0.80f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .pressableScale(repeatInteraction, pressedScale = 0.94f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(
+                                        interactionSource = repeatInteraction,
+                                        indication = LocalIndication.current,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            statusBannerError = null
+                                            scope.launch {
+                                                val result = repository.repeatCompletedSession(past, today)
+                                                if (result is StartWorkoutResult.Error) {
+                                                    statusBannerError = result.message
+                                                }
+                                            }
+                                        },
+                                    )
+                                    .testTag("log_hub_repeat_session_${past.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Replay,
+                                        contentDescription = "Repeat ${past.title}",
+                                        tint = colors.primaryText,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "REPEAT ${past.title.uppercase().take(16)}",
+                                            style = TrainingMonoStyles.telemetrySmall,
+                                            color = colors.primaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${past.exerciseSnapshots.size} LIFTS · ${past.totalCompletedSets} SETS",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.secondaryText,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 2. Completed Today Banner (if athlete already finished a session today)
             if (completedTodaySession != null) {
                 item(key = "log_hub_completed_today") {
                     Surface(
-                        color = colors.secondarySurface,
+                        color = colors.secondarySurface.copy(alpha = 0.82f),
                         shape = RoundedCornerShape(22.dp),
                         border = BorderStroke(1.dp, colors.recoveryGreen.copy(alpha = 0.55f)),
                         modifier = Modifier
@@ -441,14 +625,14 @@ fun WorkoutLogDestinationScreen(
             // 3. Today's Effective Scheduled Workout Card
             item(key = "log_hub_today_card") {
                 Surface(
-                    color = colors.secondarySurface,
+                    color = colors.secondarySurface.copy(alpha = 0.80f),
                     shape = RoundedCornerShape(24.dp),
                     border = BorderStroke(
                         1.dp,
                         if (effectiveToday != null && !effectiveToday.isRestDay && completedTodaySession == null) {
                             colors.accent.copy(alpha = 0.55f)
                         } else {
-                            colors.divider
+                            colors.glassBorder.copy(alpha = 0.65f)
                         },
                     ),
                     modifier = Modifier
@@ -765,9 +949,9 @@ fun WorkoutLogDestinationScreen(
             if (recentHistory.isEmpty()) {
                 item(key = "log_hub_history_empty") {
                     Surface(
-                        color = colors.secondarySurface,
+                        color = colors.secondarySurface.copy(alpha = 0.80f),
                         shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, colors.divider),
+                        border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .padding(horizontal = 20.dp)
                             .fillMaxWidth(),
@@ -808,9 +992,9 @@ private fun LogHubHistoryRow(
     }
 
     Surface(
-        color = colors.secondarySurface,
+        color = colors.secondarySurface.copy(alpha = 0.80f),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, colors.divider),
+        border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.62f)),
         modifier = modifier
             .fillMaxWidth()
             .pressableScale(interactionSource, pressedScale = 0.98f)

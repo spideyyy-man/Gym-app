@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
@@ -56,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -73,6 +75,7 @@ import com.example.core.designsystem.KineticSlidingSegmentedBar
 import com.example.core.designsystem.TrainingMotion
 import com.example.core.designsystem.TrainingPrimaryButton
 import com.example.core.designsystem.TrainingSecondaryButton
+import com.example.core.designsystem.TrainingTactileIconButton
 import com.example.core.designsystem.pressableScale
 import com.example.data.local.SessionStatus
 import com.example.data.local.WeightUnit
@@ -94,6 +97,7 @@ import java.util.Locale
 @Composable
 fun ProfileDestinationScreen(
     repository: TrainingRepository,
+    onNavigateBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = TrainingTheme.colors
@@ -480,9 +484,8 @@ fun ProfileDestinationScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
             .testTag("profile_destination_screen"),
-        containerColor = colors.background,
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { innerPadding ->
         Box(
@@ -505,6 +508,19 @@ fun ProfileDestinationScreen(
                         eyebrow = "ATHLETE DOSSIER",
                         title = displayName,
                         minHeight = 156.dp,
+                        leadingAction = if (onNavigateBack != null) {
+                            {
+                                TrainingTactileIconButton(
+                                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Navigate back",
+                                    horizontalNudgeDp = (-3).dp,
+                                    onClick = onNavigateBack,
+                                    modifier = Modifier.testTag("profile_back_button"),
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         badgeContent = {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -692,22 +708,6 @@ fun ProfileDestinationScreen(
                                 .fillMaxWidth()
                                 .testTag("profile_restore_backup_button"),
                         )
-                        TrainingSecondaryButton(
-                            text = "RESET SAMPLE TRAINING BLOCK",
-                            leadingIcon = Icons.Filled.Refresh,
-                            onClick = { showResetConfirm = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("profile_reset_sample_button"),
-                        )
-                        TrainingSecondaryButton(
-                            text = "CLEAR ALL DATA (CLEAN SLATE)",
-                            leadingIcon = Icons.Filled.DeleteOutline,
-                            onClick = { showClearConfirm = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("profile_clear_data_button"),
-                        )
                     }
                 }
 
@@ -749,6 +749,46 @@ fun ProfileDestinationScreen(
                                 .fillMaxWidth()
                                 .testTag("profile_media_attribution_button"),
                         )
+                    }
+                }
+
+                // Danger Zone — Destructive Data Actions separated cleanly from everyday controls
+                item(key = "profile_danger_zone") {
+                    Surface(
+                        color = colors.destructive.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.42f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_danger_zone"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            EditorialSectionHeader(eyebrow = "DANGER ZONE · DESTRUCTIVE")
+                            Text(
+                                text = "Resetting or wiping replaces local workout logs on this device. Export a JSON backup first if you want to keep your history.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText,
+                            )
+                            TrainingSecondaryButton(
+                                text = "RESET SAMPLE TRAINING BLOCK",
+                                leadingIcon = Icons.Filled.Refresh,
+                                onClick = { showResetConfirm = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_reset_sample_button"),
+                            )
+                            TrainingSecondaryButton(
+                                text = "CLEAR ALL DATA (CLEAN SLATE)",
+                                leadingIcon = Icons.Filled.DeleteOutline,
+                                onClick = { showClearConfirm = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_clear_data_button"),
+                            )
+                        }
                     }
                 }
             }

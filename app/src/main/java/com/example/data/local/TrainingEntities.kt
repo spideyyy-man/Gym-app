@@ -23,6 +23,13 @@ enum class SessionStatus {
     CANCELLED,
 }
 
+enum class SetType(val shortTag: String, val label: String) {
+    WORKING("W", "Working"),
+    WARMUP("WU", "Warm-up"),
+    DROP_SET("D", "Drop Set"),
+    TOP_SET("TOP", "Top Set"),
+}
+
 /**
  * Local user profile, active session state, and preferences.
  */
@@ -287,6 +294,28 @@ data class CompletedSetEntity(
     val loadType: String,
     val isPersonalRecord: Boolean = false,
     val completedAtMillis: Long,
+    val setType: String = SetType.WORKING.name,
+    val rpe: Double? = null,
+)
+
+/**
+ * BODYWEIGHT & BODY MEASUREMENTS LOG: Local chronological athlete check-ins.
+ */
+@Entity(
+    tableName = "body_measurements",
+    indices = [Index(value = ["recordedDateIso"])],
+)
+data class BodyMeasurementEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val recordedDateIso: String,
+    val weightKg: Double? = null,
+    val bodyFatPercent: Double? = null,
+    val waistCm: Double? = null,
+    val chestCm: Double? = null,
+    val armsCm: Double? = null,
+    val notes: String = "",
+    val recordedAtMillis: Long,
+    val isSampleData: Boolean = false,
 )
 
 /**

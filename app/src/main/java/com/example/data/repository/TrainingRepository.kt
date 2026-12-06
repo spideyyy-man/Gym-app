@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.core.security.PasswordHasher
 import com.example.core.time.ClockProvider
 import com.example.core.time.TrainingDate
+import com.example.data.local.BodyMeasurementEntity
 import com.example.data.local.CompletedSetEntity
 import com.example.data.local.CustomExerciseEntity
 import com.example.data.local.CustomMuscleGroupEntity
@@ -11,6 +12,7 @@ import com.example.data.local.PlannedExerciseEntity
 import com.example.data.local.SampleDataSeeder
 import com.example.data.local.SessionExerciseSnapshotEntity
 import com.example.data.local.SessionStatus
+import com.example.data.local.SetType
 import com.example.data.local.StartSessionDbOutcome
 import com.example.data.local.TrainingBackupSerializer
 import com.example.data.local.TrainingDao
@@ -23,6 +25,7 @@ import com.example.data.local.WorkoutDayEntity
 import com.example.data.local.WorkoutPlanEntity
 import com.example.domain.model.AuthResult
 import com.example.domain.model.BackupRestoreResult
+import com.example.domain.model.BodyMeasurementRecord
 import com.example.domain.model.CompletedSetRecord
 import com.example.domain.model.CustomMuscleGroup
 import com.example.domain.model.DayMuscleAssignmentSpec
@@ -180,6 +183,30 @@ class TrainingRepository(
                 hasUnreadNotifications = false,
                 isSampleDataActive = false,
                 email = normalizedEmail,
+                isLoggedIn = true,
+                onboardingCompleted = false,
+            ),
+        )
+        return AuthResult.Success(needsOnboarding = true)
+    }
+
+    /**
+     * Password-free local guest start for lifters who want to start training immediately on this device
+     * without entering an email or creating a password.
+     */
+    suspend fun startLocalGuestMode(): AuthResult {
+        val currentProfile = dao.getUserProfileSync()
+        if (currentProfile?.isSampleDataActive == true) {
+            seeder.clearAllDataToCleanSlate()
+        }
+        dao.upsertUserProfile(
+            UserProfileEntity(
+                id = 1,
+                displayName = currentProfile?.displayName?.takeIf { it.isNotBlank() && it != SampleDataSeeder.TEST_ACCOUNT_DISPLAY_NAME } ?: "ATHLETE",
+                preferredUnit = currentProfile?.preferredUnit ?: WeightUnit.KG.name,
+                hasUnreadNotifications = false,
+                isSampleDataActive = false,
+                email = "",
                 isLoggedIn = true,
                 onboardingCompleted = false,
             ),
@@ -696,6 +723,108 @@ class TrainingRepository(
     }
 
     /**
+     * Opens a blank live workout session immediately (0 dialogs) so the athlete can add lifts
+     * on the fly as benches, racks, or machines open up in a busy gym.
+     */
+    suspend fun startEmptyWorkout(
+        title: String = "OPEN WORKOUT",
+        scheduledDate: TrainingDate = clock.today(),
+    ): StartWorkoutResult = startSessionMutex.withLock {
+        runCatching {
+            when (
+                val outcome = dao.startEffectiveSessionAtomically(
+                    sourcePlanId = null,
+                    sourceWorkoutDayId = null,
+                    title = title.trim().ifBlank { "OPEN WORKOUT" }.uppercase(),
+                    muscleGroupsCsv = "",
+                    heroImageKey = "strength",
+                    exercises = emptyList(),
+                    scheduledDateIso = scheduledDate.toIsoString(),
+                    startedAtMillis = clock.currentTimeMillis(),
+                )
+            ) {
+                is StartSessionDbOutcome.CreatedNew ->
+                    StartWorkoutResult.OpenSession(outcome.sessionId, wasResumed = false)
+
+                is StartSessionDbOutcome.AlreadyActiveSameWorkout ->
+                    StartWorkoutResult.OpenSession(outcome.sessionId, wasResumed = true)
+
+                is StartSessionDbOutcome.ConflictWithOtherActive ->
+                    StartWorkoutResult.ActiveSessionConflict(
+                        activeSessionId = outcome.activeSession.id,
+                        activeSessionTitle = outcome.activeSession.snapshotTitle,
+                    )
+            }
+        }.getOrElse { error ->
+            StartWorkoutResult.Error(error.message ?: "Unable to start empty workout")
+        }
+    }
+
+    /**
+     * Clones any historical completed session into a fresh active session for rapid re-execution,
+     * pre-seeding each exercise's default weight with the heaviest working load from that session.
+     */
+    suspend fun repeatCompletedSession(
+        sourceSession: WorkoutSessionRecord,
+        scheduledDate: TrainingDate = clock.today(),
+    ): StartWorkoutResult = startSessionMutex.withLock {
+        runCatching {
+            val activeExercises = sourceSession.exerciseSnapshots.filterNot { it.isSkipped }
+            if (activeExercises.isEmpty()) {
+                return@withLock StartWorkoutResult.Error("No exercises found in that session to repeat.")
+            }
+            val snapshots = activeExercises.mapIndexed { idx, ex ->
+                val lastWeight = ex.completedSets
+                    .filter { it.setType != SetType.WARMUP && it.weight != null }
+                    .lastOrNull()?.weight
+                    ?: ex.defaultWeight
+                val lastUnit = ex.completedSets.lastOrNull()?.weightUnit ?: ex.weightUnit
+                SessionExerciseSnapshotEntity(
+                    sessionId = 0,
+                    sourcePlannedExerciseId = null,
+                    exerciseName = ex.exerciseName,
+                    muscleGroup = ex.muscleGroup,
+                    targetSets = ex.targetSets.coerceAtLeast(ex.completedSets.size.coerceAtLeast(1)),
+                    targetReps = ex.targetReps,
+                    loadType = ex.loadType.name,
+                    defaultWeight = if (ex.loadType == ExerciseLoadType.EXTERNAL_WEIGHT) lastWeight else null,
+                    weightUnit = lastUnit.name,
+                    sortOrder = idx,
+                    restSeconds = ex.restSeconds,
+                    catalogExerciseId = ex.catalogExerciseId,
+                    isSkipped = false,
+                )
+            }
+            when (
+                val outcome = dao.startEffectiveSessionAtomically(
+                    sourcePlanId = sourceSession.sourcePlanId,
+                    sourceWorkoutDayId = null,
+                    title = sourceSession.title,
+                    muscleGroupsCsv = sourceSession.muscleGroups.joinToString(","),
+                    heroImageKey = sourceSession.heroImageKey,
+                    exercises = snapshots,
+                    scheduledDateIso = scheduledDate.toIsoString(),
+                    startedAtMillis = clock.currentTimeMillis(),
+                )
+            ) {
+                is StartSessionDbOutcome.CreatedNew ->
+                    StartWorkoutResult.OpenSession(outcome.sessionId, wasResumed = false)
+
+                is StartSessionDbOutcome.AlreadyActiveSameWorkout ->
+                    StartWorkoutResult.OpenSession(outcome.sessionId, wasResumed = true)
+
+                is StartSessionDbOutcome.ConflictWithOtherActive ->
+                    StartWorkoutResult.ActiveSessionConflict(
+                        activeSessionId = outcome.activeSession.id,
+                        activeSessionTitle = outcome.activeSession.snapshotTitle,
+                    )
+            }
+        }.getOrElse { error ->
+            StartWorkoutResult.Error(error.message ?: "Unable to repeat workout session")
+        }
+    }
+
+    /**
      * Persists a completed set immediately (zero animation blocking).
      */
     suspend fun logSet(
@@ -706,11 +835,15 @@ class TrainingRepository(
         weightUnit: WeightUnit,
         loadType: ExerciseLoadType,
         markAsPr: Boolean = false,
+        setType: SetType = SetType.WORKING,
+        rpe: Double? = null,
     ): Long {
         require(reps > 0) { "Reps must be positive" }
         val existingSets = dao.getCompletedSetsForSessionSync(sessionId)
             .filter { it.sessionExerciseId == sessionExerciseId }
         val nextSetNumber = (existingSets.maxOfOrNull { it.setNumber } ?: 0) + 1
+        val normalizedRpe = rpe?.coerceIn(6.0, 10.0)
+        val effectivePr = if (setType == SetType.WARMUP) false else markAsPr
 
         val insertedId = dao.insertCompletedSet(
             CompletedSetEntity(
@@ -721,8 +854,10 @@ class TrainingRepository(
                 weight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) weight?.takeIf { it > 0.0 } else null,
                 weightUnit = weightUnit.name,
                 loadType = loadType.name,
-                isPersonalRecord = markAsPr,
+                isPersonalRecord = effectivePr,
                 completedAtMillis = clock.currentTimeMillis(),
+                setType = setType.name,
+                rpe = normalizedRpe,
             ),
         )
 
@@ -743,16 +878,23 @@ class TrainingRepository(
         weight: Double?,
         weightUnit: WeightUnit,
         isPersonalRecord: Boolean,
+        setType: SetType? = null,
+        rpe: Double? = null,
+        updateRpe: Boolean = false,
     ) {
         require(reps > 0) { "Reps must be positive" }
         val existing = dao.getCompletedSetByIdSync(setId) ?: return
         val loadType = parseLoadType(existing.loadType)
+        val resolvedSetType = setType ?: parseSetType(existing.setType)
+        val effectivePr = if (resolvedSetType == SetType.WARMUP) false else isPersonalRecord
         dao.updateCompletedSet(
             existing.copy(
                 reps = reps.coerceIn(1, 500),
                 weight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) weight?.takeIf { it > 0.0 } else null,
                 weightUnit = weightUnit.name,
-                isPersonalRecord = isPersonalRecord,
+                isPersonalRecord = effectivePr,
+                setType = resolvedSetType.name,
+                rpe = if (updateRpe) rpe?.coerceIn(6.0, 10.0) else existing.rpe,
             ),
         )
     }
@@ -1612,6 +1754,38 @@ class TrainingRepository(
         )
     }
 
+    // --- Bodyweight & Body Measurements (Local Room Persistence) ---
+    fun observeBodyMeasurements(): Flow<List<BodyMeasurementRecord>> =
+        dao.observeAllBodyMeasurements().map { list -> list.map { it.toDomain() } }
+
+    suspend fun logBodyMeasurement(
+        recordedDate: TrainingDate = clock.today(),
+        weightKg: Double?,
+        bodyFatPercent: Double?,
+        waistCm: Double?,
+        chestCm: Double?,
+        armsCm: Double?,
+        notes: String = "",
+    ): Long {
+        return dao.insertBodyMeasurement(
+            BodyMeasurementEntity(
+                recordedDateIso = recordedDate.toIsoString(),
+                weightKg = weightKg?.takeIf { it > 0.0 }?.coerceIn(20.0, 400.0),
+                bodyFatPercent = bodyFatPercent?.takeIf { it > 0.0 }?.coerceIn(2.0, 65.0),
+                waistCm = waistCm?.takeIf { it > 0.0 }?.coerceIn(40.0, 220.0),
+                chestCm = chestCm?.takeIf { it > 0.0 }?.coerceIn(50.0, 220.0),
+                armsCm = armsCm?.takeIf { it > 0.0 }?.coerceIn(15.0, 80.0),
+                notes = notes.trim().take(180),
+                recordedAtMillis = clock.currentTimeMillis(),
+                isSampleData = false,
+            ),
+        )
+    }
+
+    suspend fun deleteBodyMeasurement(id: Long) {
+        dao.deleteBodyMeasurementById(id)
+    }
+
     suspend fun markNotificationsRead() {
         val existing = dao.getUserProfileSync() ?: return
         if (existing.hasUnreadNotifications) {
@@ -1742,7 +1916,24 @@ class TrainingRepository(
         loadType = parseLoadType(loadType),
         isPersonalRecord = isPersonalRecord,
         completedAtMillis = completedAtMillis,
+        setType = parseSetType(setType),
+        rpe = rpe,
     )
+
+    private fun BodyMeasurementEntity.toDomain(): BodyMeasurementRecord = BodyMeasurementRecord(
+        id = id,
+        recordedDate = TrainingDate.fromIsoStringOrNull(recordedDateIso) ?: clock.today(),
+        weightKg = weightKg,
+        bodyFatPercent = bodyFatPercent,
+        waistCm = waistCm,
+        chestCm = chestCm,
+        armsCm = armsCm,
+        notes = notes,
+        recordedAtMillis = recordedAtMillis,
+    )
+
+    private fun parseSetType(raw: String): SetType =
+        SetType.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SetType.WORKING
 
     private fun CustomMuscleGroupEntity.toDomain(): CustomMuscleGroup = CustomMuscleGroup(
         id = id,

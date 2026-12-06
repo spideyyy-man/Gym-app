@@ -57,6 +57,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.designsystem.CanvasAtmosphereMood
+import com.example.core.designsystem.CanvasAtmospherePalette
 import com.example.core.designsystem.TrainingMotion
 import com.example.ui.theme.TrainingMonoStyles
 import com.example.ui.theme.TrainingTheme
@@ -66,65 +68,126 @@ data class AthleticQuote(
     val text: String,
     val author: String?,
     @DrawableRes val backdropRes: Int = R.drawable.img_quote_gym_backdrop_1796199311622,
-    val ambientTint: Color = Color(0xFFC8FF00),
+    val ambientTint: Color = Color(0xFFB8E600),
+    val canvasPalette: CanvasAtmospherePalette = CanvasAtmosphereMood.FORGE.palette,
 )
 
 object CuratedAthleticQuotes {
     val items: List<AthleticQuote> = listOf(
+        // 1. Kinetic Focus — Matte Carbon + Restrained Chartreuse Key Light
         AthleticQuote(
             text = "DISCIPLINE IS CHOOSING WHAT YOU WANT MOST OVER WHAT YOU WANT NOW.",
             author = "ABRAHAM LINCOLN",
             backdropRes = R.drawable.img_quote_gym_backdrop_1796199311622,
-            ambientTint = Color(0xFFC8FF00),
+            ambientTint = Color(0xFFB8E600),
+            canvasPalette = CanvasAtmospherePalette(
+                baseTop = Color(0xFF090A08),
+                baseMid = Color(0xFF0E110B),
+                baseBottom = Color(0xFF080907),
+                primaryGlow = Color(0xFFB8E600),
+                secondaryGlow = Color(0xFF4D6614),
+                lowerGlow = Color(0xFF7FA31A),
+            ),
         ),
+        // 2. Quiet Mastery — Smoked Espresso Obsidian + Brushed Champagne Bronze (warm, never crayon yellow)
         AthleticQuote(
             text = "WE ARE WHAT WE REPEATEDLY DO. EXCELLENCE IS NOT AN ACT, BUT A HABIT.",
             author = "ARISTOTLE",
             backdropRes = R.drawable.img_auth_hero_forge_1796211057746,
-            ambientTint = Color(0xFFFFB84D),
+            ambientTint = Color(0xFFD4A359),
+            canvasPalette = CanvasAtmospherePalette(
+                baseTop = Color(0xFF0C0A08),
+                baseMid = Color(0xFF14100C),
+                baseBottom = Color(0xFF090806),
+                primaryGlow = Color(0xFFD4A359),
+                secondaryGlow = Color(0xFF7A5428),
+                lowerGlow = Color(0xFF9C7139),
+            ),
         ),
+        // 3. Raw Grit — Charcoal Obsidian + Deep Oxblood & Smoked Garnet (heavy iron intensity, never pink)
         AthleticQuote(
             text = "THE IRON NEVER LIES. SHOW UP, ADD WEIGHT, EARN EVERY REP.",
             author = "TRAINING STANDARD",
             backdropRes = R.drawable.img_hero_completed,
-            ambientTint = Color(0xFFC8FF00),
+            ambientTint = Color(0xFFC83E4D),
+            canvasPalette = CanvasAtmospherePalette(
+                baseTop = Color(0xFF0D0809),
+                baseMid = Color(0xFF160C0E),
+                baseBottom = Color(0xFF090708),
+                primaryGlow = Color(0xFFC83E4D),
+                secondaryGlow = Color(0xFF6E1F29),
+                lowerGlow = Color(0xFF942B37),
+            ),
         ),
+        // 4. Ice-Cold Composure — Deep Slate Obsidian + Brushed Arctic Steel (calm clarity, never cartoon blue)
         AthleticQuote(
             text = "CONSISTENCY COMPOUNDS LONG BEFORE MOTIVATION EVER ARRIVES.",
             author = null,
             backdropRes = R.drawable.img_hero_empty_plan,
-            ambientTint = Color(0xFF60A5FA),
+            ambientTint = Color(0xFF7EA8D6),
+            canvasPalette = CanvasAtmospherePalette(
+                baseTop = Color(0xFF080B10),
+                baseMid = Color(0xFF0D131D),
+                baseBottom = Color(0xFF07090D),
+                primaryGlow = Color(0xFF7EA8D6),
+                secondaryGlow = Color(0xFF2B4666),
+                lowerGlow = Color(0xFF4A6F99),
+            ),
         ),
+        // 5. Restorative Stillness — Deep Mineral Obsidian + Smoked Eucalyptus & Pine (grounded calm)
         AthleticQuote(
             text = "TRAIN THE MUSCLE, RESPECT THE RECOVERY, TRUST THE LOG.",
             author = "TRAINING STANDARD",
             backdropRes = R.drawable.img_hero_recovery,
-            ambientTint = Color(0xFF34D399),
+            ambientTint = Color(0xFF52B788),
+            canvasPalette = CanvasAtmospherePalette(
+                baseTop = Color(0xFF070D0B),
+                baseMid = Color(0xFF0C1713),
+                baseBottom = Color(0xFF060A09),
+                primaryGlow = Color(0xFF52B788),
+                secondaryGlow = Color(0xFF1E523D),
+                lowerGlow = Color(0xFF367A5D),
+            ),
         ),
+        // 6. Quiet Confidence — Pure Graphite Obsidian + Brushed Platinum & Silver (architectural stillness)
         AthleticQuote(
             text = "SMALL DAILY VICTORIES BUILD AN UNBREAKABLE FOUNDATION.",
             author = null,
             backdropRes = R.drawable.img_auth_signup_pulse_1796211062661,
-            ambientTint = Color(0xFFD9FF4D),
+            ambientTint = Color(0xFFCBD5E1),
+            canvasPalette = CanvasAtmospherePalette(
+                baseTop = Color(0xFF0A0B0E),
+                baseMid = Color(0xFF12141A),
+                baseBottom = Color(0xFF08090B),
+                primaryGlow = Color(0xFFCBD5E1),
+                secondaryGlow = Color(0xFF475569),
+                lowerGlow = Color(0xFF94A3B8),
+            ),
         ),
     )
+
+    fun paletteForIndex(index: Int): CanvasAtmospherePalette {
+        val safeIdx = ((index % items.size) + items.size) % items.size
+        return items[safeIdx].canvasPalette
+    }
 }
 
 /**
  * Borderless, Full-Bleed Immersive Motivational Quote Canvas for Home Dashboard.
  *
  * - Each quote transitions to its own distinct dark athletic backdrop photograph via smooth Crossfade
- *   paired with a subtly shifting ambient rim glow.
+ *   paired with a disciplined monochromatic emotional palette emitted via [onQuoteIndexChanged].
  * - Uses true offscreen alpha feathering (`BlendMode.DstIn`) so the photograph dissolves organically
- *   into the living atmospheric canvas underneath without any hard edge or dark box seam.
+ *   into the living architectural canvas underneath without any hard edge or dark box seam.
  * - Displays 1 curated athletic/discipline quote at a time, auto-advancing every 3 seconds with infinite looping.
- * - Tap anywhere on the canvas or an indicator bar to advance manually.
+ * - Tap anywhere on the canvas or any enlarged 40dp indicator bar touch target to jump directly to a quote.
  * - Strictly honors `TrainingTheme.reducedMotion`.
  */
 @Composable
 fun MotivationalQuoteCarousel(
     quotes: List<AthleticQuote> = CuratedAthleticQuotes.items,
     autoAdvanceMillis: Long = 3_000L,
+    onQuoteIndexChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (quotes.isEmpty()) return
@@ -132,6 +195,10 @@ fun MotivationalQuoteCarousel(
     val colors = TrainingTheme.colors
     val reducedMotion = TrainingTheme.reducedMotion
     var currentIndex by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(currentIndex) {
+        onQuoteIndexChanged(currentIndex)
+    }
 
     LaunchedEffect(quotes.size, autoAdvanceMillis, reducedMotion) {
         if (!reducedMotion && quotes.size > 1) {
@@ -159,17 +226,23 @@ fun MotivationalQuoteCarousel(
     }
 
     val activeQuote = quotes[currentIndex % quotes.size]
+    val animSpec = tween<Color>(durationMillis = if (reducedMotion) 0 else 850, easing = FastOutSlowInEasing)
     val animatedAmbientTint by animateColorAsState(
         targetValue = activeQuote.ambientTint,
-        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 700),
+        animationSpec = animSpec,
         label = "quote_ambient_tint",
+    )
+    val animatedVeilBase by animateColorAsState(
+        targetValue = activeQuote.canvasPalette.baseTop,
+        animationSpec = animSpec,
+        label = "quote_veil_base",
     )
     val clickInteraction = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 248.dp)
+            .defaultMinSize(minHeight = 252.dp)
             .clipToBounds()
             .clickable(
                 interactionSource = clickInteraction,
@@ -189,7 +262,6 @@ fun MotivationalQuoteCarousel(
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .drawWithContent {
                     drawContent()
-                    // Feather alpha vertically to 0 at top & bottom so the image merges with ANY living background
                     drawRect(
                         brush = Brush.verticalGradient(
                             0.00f to Color.Transparent,
@@ -200,7 +272,6 @@ fun MotivationalQuoteCarousel(
                         ),
                         blendMode = BlendMode.DstIn,
                     )
-                    // Soft horizontal edge feathering
                     drawRect(
                         brush = Brush.horizontalGradient(
                             0.00f to Color.Black.copy(alpha = 0.35f),
@@ -215,7 +286,7 @@ fun MotivationalQuoteCarousel(
             Crossfade(
                 targetState = activeQuote.backdropRes,
                 animationSpec = tween(
-                    durationMillis = if (reducedMotion) 0 else 720,
+                    durationMillis = if (reducedMotion) 0 else 750,
                     easing = FastOutSlowInEasing,
                 ),
                 label = "quote_backdrop_crossfade",
@@ -230,50 +301,50 @@ fun MotivationalQuoteCarousel(
                         .graphicsLayer {
                             scaleX = kenBurnsScale
                             scaleY = kenBurnsScale
-                            alpha = 0.64f
+                            alpha = 0.60f
                         }
                         .testTag("home_quote_backdrop_image"),
                 )
             }
 
-            // Directional tonal veil for crisp typography readability without creating an opaque box
+            // Mood-matched directional tonal veil so photography and full-screen canvas share one temperature
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(
                         Brush.horizontalGradient(
-                            0.00f to Color(0xFF0A0D13).copy(alpha = 0.78f),
-                            0.55f to Color(0xFF0A0D13).copy(alpha = 0.50f),
-                            1.00f to Color(0xFF0A0D13).copy(alpha = 0.24f),
+                            0.00f to animatedVeilBase.copy(alpha = 0.80f),
+                            0.55f to animatedVeilBase.copy(alpha = 0.50f),
+                            1.00f to animatedVeilBase.copy(alpha = 0.24f),
                         ),
                     ),
             )
         }
 
-        // Per-quote shifting atmospheric mood glow behind the quote typography
+        // Restrained monochrome studio key-light rim behind the quote typography
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            animatedAmbientTint.copy(alpha = 0.14f),
-                            animatedAmbientTint.copy(alpha = 0.04f),
+                            animatedAmbientTint.copy(alpha = 0.12f),
+                            animatedAmbientTint.copy(alpha = 0.03f),
                             Color.Transparent,
                         ),
-                        center = Offset(160f, 210f),
-                        radius = 580f,
+                        center = Offset(160f, 200f),
+                        radius = 560f,
                     ),
                 ),
         )
 
         Column(
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
                     horizontal = TrainingTheme.spacing.screenHorizontal,
-                    vertical = 30.dp,
+                    vertical = 24.dp,
                 ),
         ) {
             // Minimal floating editorial header row
@@ -328,7 +399,8 @@ fun MotivationalQuoteCarousel(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 98.dp),
+                        .defaultMinSize(minHeight = 98.dp)
+                        .padding(top = 6.dp),
                 ) {
                     Text(
                         text = "“${quote.text}”",
@@ -347,7 +419,7 @@ fun MotivationalQuoteCarousel(
                 }
             }
 
-            // Hairline floating progress indicator bars
+            // Hairline floating progress indicator bars inside generous 40dp thumb-friendly tap targets
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -360,15 +432,31 @@ fun MotivationalQuoteCarousel(
                         animationSpec = TrainingMotion.microTween(reducedMotion),
                         label = "quote_dot_$idx",
                     )
+                    val dotInteraction = remember { MutableInteractionSource() }
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(if (active) 2.2f else 1f)
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(barColor)
-                            .clickable { currentIndex = idx }
+                            .height(40.dp)
+                            .clickable(
+                                interactionSource = dotInteraction,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { currentIndex = idx },
+                            )
+                            .semantics {
+                                contentDescription = "Show quote ${idx + 1} of ${quotes.size}"
+                            }
                             .testTag("home_quote_dot_$idx"),
-                    )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(barColor),
+                        )
+                    }
                 }
             }
         }

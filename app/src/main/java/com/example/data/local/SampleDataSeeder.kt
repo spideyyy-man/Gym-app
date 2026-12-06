@@ -76,6 +76,7 @@ class SampleDataSeeder(
         dao.deleteAllSessions()
         dao.deleteAllWeeklyOverrides()
         dao.deleteAllPlans()
+        dao.deleteAllBodyMeasurements()
 
         val today = clock.today()
         val weekStart = today.startOfIsoWeek()
@@ -228,11 +229,13 @@ class SampleDataSeeder(
                 heavierLowerRepOnSecondExercise = heavyLowRepDemo,
             )
         }
+        seedSampleBodyMeasurements(today = today, nowMillis = nowMillis)
     }
 
     suspend fun seedSampleTrainingBlock() {
         dao.deleteAllSessions()
         dao.deleteAllPlans()
+        dao.deleteAllBodyMeasurements()
 
         val today = clock.today()
         val weekStart = today.startOfIsoWeek()
@@ -293,6 +296,7 @@ class SampleDataSeeder(
                 markPrOnFirstExercise = idx == pastDayOffsets.lastIndex,
             )
         }
+        seedSampleBodyMeasurements(today = today, nowMillis = nowMillis)
     }
 
     suspend fun clearAllDataToCleanSlate() {
@@ -301,6 +305,7 @@ class SampleDataSeeder(
         dao.deleteAllPlans()
         dao.deleteAllCustomExercises()
         dao.deleteAllCustomMuscleGroups()
+        dao.deleteAllBodyMeasurements()
         val existing = dao.getUserProfileSync()
         dao.upsertUserProfile(
             UserProfileEntity(
@@ -585,6 +590,44 @@ class SampleDataSeeder(
                     ),
                 )
             }
+        }
+    }
+
+    private suspend fun seedSampleBodyMeasurements(
+        today: TrainingDate,
+        nowMillis: Long,
+    ) {
+        data class CheckIn(
+            val daysAgo: Int,
+            val weightKg: Double,
+            val bodyFat: Double,
+            val waistCm: Double,
+            val chestCm: Double,
+            val armsCm: Double,
+            val notes: String,
+        )
+        val entries = listOf(
+            CheckIn(35, 81.8, 15.4, 84.0, 104.5, 38.6, "Mesocycle baseline check-in"),
+            CheckIn(28, 81.4, 15.1, 83.6, 104.7, 38.7, "Morning fasted weigh-in"),
+            CheckIn(21, 81.1, 14.9, 83.2, 104.9, 38.8, "Energy high, strong recovery"),
+            CheckIn(14, 80.7, 14.6, 82.8, 105.2, 39.0, "Mid-block recomposition progress"),
+            CheckIn(7, 80.5, 14.4, 82.5, 105.4, 39.1, "Leanest waist check-in of block"),
+            CheckIn(1, 80.2, 14.2, 82.2, 105.6, 39.2, "Peak conditioning · lifts still climbing"),
+        )
+        entries.forEach { item ->
+            dao.insertBodyMeasurement(
+                BodyMeasurementEntity(
+                    recordedDateIso = today.minusDays(item.daysAgo).toIsoString(),
+                    weightKg = item.weightKg,
+                    bodyFatPercent = item.bodyFat,
+                    waistCm = item.waistCm,
+                    chestCm = item.chestCm,
+                    armsCm = item.armsCm,
+                    notes = item.notes,
+                    recordedAtMillis = nowMillis - (item.daysAgo * 86_400_000L),
+                    isSampleData = true,
+                ),
+            )
         }
     }
 

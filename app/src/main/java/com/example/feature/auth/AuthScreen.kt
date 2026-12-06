@@ -272,6 +272,30 @@ fun AuthScreen(
         }
     }
 
+    fun launchLocalGuestSetup() {
+        if (isLaunchingDemo || submitState == ActionButtonState.LOADING) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        errorMessage = null
+        successMessage = null
+        scope.launch {
+            isLaunchingDemo = true
+            val result = runCatching { repository.startLocalGuestMode() }
+                .getOrElse { AuthResult.Error("Unable to start local mode right now.") }
+            when (result) {
+                is AuthResult.Success -> {
+                    onAuthSuccess(
+                        "Quick Local Mode Ready",
+                        "Pick your starter split and begin lifting immediately.",
+                    )
+                }
+                is AuthResult.Error -> {
+                    isLaunchingDemo = false
+                    triggerError(result.message)
+                }
+            }
+        }
+    }
+
     fun autofillDemoCredentials() {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         mode = AuthMode.SIGN_IN
@@ -468,6 +492,58 @@ fun AuthScreen(
                             text = "ENTER →",
                             style = TrainingMonoStyles.microCaption,
                             color = colors.accent,
+                        )
+                    }
+                }
+
+                // 1-Tap Password-Free Local Guest Start (zero email/password friction at the gym)
+                val guestInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    color = colors.secondarySurface.copy(alpha = 0.76f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.75f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .pressableScale(guestInteraction, pressedScale = 0.97f, pressDepthDp = 1.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(
+                            enabled = !isLaunchingDemo,
+                            interactionSource = guestInteraction,
+                            indication = LocalIndication.current,
+                            role = Role.Button,
+                            onClick = { launchLocalGuestSetup() },
+                        )
+                        .testTag("auth_guest_start_pill"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Person,
+                                contentDescription = null,
+                                tint = colors.secondaryText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "START WITHOUT ACCOUNT · LOCAL",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.primaryText,
+                            )
+                        }
+                        Text(
+                            text = "SKIP →",
+                            style = TrainingMonoStyles.microCaption,
+                            color = colors.secondaryText,
                         )
                     }
                 }
