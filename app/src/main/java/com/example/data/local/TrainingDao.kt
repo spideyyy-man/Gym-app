@@ -163,6 +163,9 @@ interface TrainingDao {
     @Query("DELETE FROM weekly_schedule_overrides WHERE planId = :planId AND weekStartIso = :weekStartIso AND dayOfWeek = :dayOfWeek")
     suspend fun deleteWeeklyOverride(planId: Long, weekStartIso: String, dayOfWeek: Int)
 
+    @Query("DELETE FROM weekly_schedule_overrides WHERE planId = :planId AND weekStartIso = :weekStartIso")
+    suspend fun deleteWeeklyOverridesForWeek(planId: Long, weekStartIso: String)
+
     @Query("DELETE FROM weekly_schedule_overrides")
     suspend fun deleteAllWeeklyOverrides()
 
@@ -483,9 +486,11 @@ interface TrainingDao {
         deleteAllSessions()
         deleteAllCustomMuscleGroups()
         deleteAllCustomExercises()
+        deleteAllBodyMeasurements()
 
         backup.customMuscleGroups.forEach { insertCustomMuscleGroup(it) }
         backup.customExercises.forEach { insertCustomExercise(it) }
+        backup.bodyMeasurements.forEach { insertBodyMeasurement(it.copy(id = 0)) }
 
         var anyPlanActivated = false
         var firstNonArchivedPlanId: Long? = null

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelfImprovement
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -69,6 +70,7 @@ fun TodayWorkoutHeroSection(
     onResumeSession: (sessionId: Long) -> Unit,
     onViewSummary: (sessionId: Long) -> Unit,
     onOpenPlans: () -> Unit,
+    onSwitchWorkout: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = TrainingTheme.colors
@@ -108,6 +110,7 @@ fun TodayWorkoutHeroSection(
                         state = state,
                         startButtonState = startButtonState,
                         onStartWorkout = onStartWorkout,
+                        onSwitchWorkout = onSwitchWorkout,
                     )
 
                     is TodayHeroState.IncompleteDay -> IncompleteDayHeroContent(
@@ -119,6 +122,7 @@ fun TodayWorkoutHeroSection(
                         state = state,
                         onStartWorkout = onStartWorkout,
                         onOpenPlans = onOpenPlans,
+                        onSwitchWorkout = onSwitchWorkout,
                     )
 
                     is TodayHeroState.Completed -> CompletedHeroContent(
@@ -153,6 +157,7 @@ private fun ScheduledHeroContent(
     state: TodayHeroState.Scheduled,
     startButtonState: ActionButtonState,
     onStartWorkout: (Long, TrainingDate) -> Unit,
+    onSwitchWorkout: (() -> Unit)? = null,
 ) {
     val colors = TrainingTheme.colors
 
@@ -244,6 +249,18 @@ private fun ScheduledHeroContent(
                 .fillMaxWidth()
                 .testTag("hero_start_workout_button"),
         )
+
+        if (onSwitchWorkout != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            TrainingSecondaryButton(
+                text = "SWITCH WORKOUT OR CATCH UP",
+                leadingIcon = Icons.Filled.SwapHoriz,
+                onClick = onSwitchWorkout,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("hero_switch_workout_button"),
+            )
+        }
     }
 }
 
@@ -310,6 +327,7 @@ private fun RestDayHeroContent(
     state: TodayHeroState.RestDay,
     onStartWorkout: (Long, TrainingDate) -> Unit,
     onOpenPlans: () -> Unit,
+    onSwitchWorkout: (() -> Unit)? = null,
 ) {
     val colors = TrainingTheme.colors
 
@@ -404,6 +422,18 @@ private fun RestDayHeroContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("hero_rest_train_early_button"),
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        if (onSwitchWorkout != null) {
+            TrainingSecondaryButton(
+                text = "CATCH UP OR SWITCH WORKOUT",
+                onClick = onSwitchWorkout,
+                leadingIcon = Icons.Filled.SwapHoriz,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("hero_switch_workout_button"),
             )
             Spacer(modifier = Modifier.height(10.dp))
         }

@@ -7,6 +7,37 @@ import com.example.data.local.SessionStatus
 import com.example.data.local.SetType
 import com.example.data.local.WeightUnit
 
+enum class TrainingFrequencyPreference(val label: String, val daysPerWeek: Int?) {
+    DAYS_2("2 DAYS / WK", 2),
+    DAYS_3("3 DAYS / WK", 3),
+    DAYS_4("4 DAYS / WK", 4),
+    DAYS_5("5 DAYS / WK", 5),
+    DAYS_6("6 DAYS / WK", 6),
+    FLEXIBLE("FLEXIBLE / VARIES", null),
+}
+
+enum class TrainingGoalPreference(val label: String) {
+    HYPERTROPHY("MUSCLE GROWTH"),
+    STRENGTH("STRENGTH"),
+    GENERAL_FITNESS("GENERAL FITNESS"),
+    ATHLETIC("ATHLETIC PERFORMANCE"),
+    UNDECIDED("OTHER / UNDECIDED"),
+}
+
+enum class ExperienceLevelPreference(val label: String) {
+    BEGINNER("BEGINNER"),
+    INTERMEDIATE("INTERMEDIATE"),
+    ADVANCED("ADVANCED"),
+    UNSPECIFIED("PREFER NOT TO SAY"),
+}
+
+enum class EquipmentPreference(val label: String) {
+    FULL_GYM("FULL GYM"),
+    DUMBBELLS_BASIC("DUMBBELLS & BASIC"),
+    HOME_BODYWEIGHT("HOME / BODYWEIGHT"),
+    MIXED("MIXED / VARIES"),
+}
+
 data class UserProfile(
     val displayName: String,
     val preferredUnit: WeightUnit,
@@ -15,6 +46,10 @@ data class UserProfile(
     val email: String = "",
     val isLoggedIn: Boolean = false,
     val onboardingCompleted: Boolean = false,
+    val trainingFrequency: String = "",
+    val trainingGoal: String = "",
+    val experienceLevel: String = "",
+    val equipmentPreference: String = "",
 )
 
 sealed interface AuthResult {
@@ -110,12 +145,14 @@ data class CompletedSetRecord(
     val completedAtMillis: Long,
     val setType: SetType = SetType.WORKING,
     val rpe: Double? = null,
+    val editedAtMillis: Long? = null,
 )
 
 data class BodyMeasurementRecord(
     val id: Long,
     val recordedDate: TrainingDate,
     val weightKg: Double?,
+    val heightCm: Double? = null,
     val bodyFatPercent: Double?,
     val waistCm: Double?,
     val chestCm: Double?,
@@ -123,6 +160,11 @@ data class BodyMeasurementRecord(
     val notes: String,
     val recordedAtMillis: Long,
     val isSampleData: Boolean = false,
+)
+
+data class DropSetStageInput(
+    val weight: Double?,
+    val reps: Int,
 )
 
 data class SessionExerciseSnapshot(
@@ -140,7 +182,17 @@ data class SessionExerciseSnapshot(
     val restSeconds: Int = 90,
     val catalogExerciseId: String? = null,
     val isSkipped: Boolean = false,
-)
+) {
+    /**
+     * Distinct parent sets logged (drop-set extensions share their parent setNumber
+     * and extend that set rather than counting as an extra straight set).
+     */
+    val primarySetCount: Int
+        get() = completedSets.count { it.setType != SetType.DROP_SET }
+
+    val dropSetCount: Int
+        get() = completedSets.count { it.setType == SetType.DROP_SET }
+}
 
 data class WorkoutSessionRecord(
     val id: Long,
@@ -330,7 +382,28 @@ sealed interface BackupRestoreResult {
         val plansRestored: Int,
         val sessionsRestored: Int,
         val customExercisesRestored: Int,
+        val bodyMeasurementsRestored: Int = 0,
     ) : BackupRestoreResult
 
     data class Error(val message: String) : BackupRestoreResult
 }
+
+/**
+ * Preview of changes made during an active workout compared to its source plan day
+ * (swapped/added/skipped exercises or updated working loads & set counts).
+ */
+data class SessionPlanSyncPreview(
+    val sessionId: Long,
+    val sourcePlanId: Long,
+    val sourceWorkoutDayId: Long,
+    val dayTitle: String,
+    val addedCount: Int,
+    val replacedCount: Int,
+    val removedCount: Int,
+    val loadOrSetUpdatesCount: Int,
+    val summaryLine: String,
+) {
+    val hasChanges: Boolean
+        get() = addedCount > 0 || replacedCount > 0 || removedCount > 0 || loadOrSetUpdatesCount > 0
+}
+

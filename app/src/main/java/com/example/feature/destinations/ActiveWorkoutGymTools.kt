@@ -31,9 +31,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,9 +59,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.designsystem.TrainingMotion
 import com.example.core.designsystem.pressableScale
@@ -398,7 +409,7 @@ fun BarbellPlateCalculatorDialog(
                             horizontalArrangement = Arrangement.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Backspace,
+                                imageVector = Icons.AutoMirrored.Filled.Backspace,
                                 contentDescription = "Remove last plate",
                                 tint = if (platesPerSide.isNotEmpty()) colors.secondaryText else colors.mutedText,
                                 modifier = Modifier.size(15.dp),
@@ -765,3 +776,442 @@ fun RpeBadge(
         )
     }
 }
+
+/**
+ * Computes a realistic gym-rack weight drop (~15–20% lighter, snapped to real dumbbell/plate increments).
+ * Examples: 12 kg -> 10 kg, 10 kg -> 8 kg, 60 kg -> 50 kg, 25 lb -> 20 lb.
+ */
+fun suggestDropWeight(previousWeight: Double, unit: WeightUnit): Double {
+    if (previousWeight <= 0.0) return if (unit == WeightUnit.LB) 10.0 else 5.0
+    return if (unit == WeightUnit.KG) {
+        when {
+            previousWeight <= 4.0 -> (previousWeight - 1.0).coerceAtLeast(1.0)
+            previousWeight <= 16.0 -> (previousWeight - 2.0).coerceAtLeast(2.0)
+            previousWeight <= 30.0 -> (((previousWeight * 0.80) / 2.0).roundToInt() * 2.0).coerceAtLeast(2.0)
+            else -> (((previousWeight * 0.80) / 2.5).roundToInt() * 2.5).coerceAtLeast(5.0)
+        }
+    } else {
+        when {
+            previousWeight <= 30.0 -> (previousWeight - 5.0).coerceAtLeast(5.0)
+            else -> (((previousWeight * 0.80) / 5.0).roundToInt() * 5.0).coerceAtLeast(5.0)
+        }
+    }
+}
+
+data class DropStageDraft(
+    val weightText: String,
+    val repsText: String,
+)
+
+/**
+ * Inline multi-stage Drop Set builder directly inside the active exercise card.
+ * Lets a lifter record e.g. 12 KG × 8 -> 10 KG × 4 (or even triple drops) as one set in a single tap.
+ */
+@Composable
+fun DropSetStagesEditor(
+    exerciseIndex: Int,
+    mainWeightText: String,
+    mainRepsText: String,
+    unit: WeightUnit,
+    stages: List<DropStageDraft>,
+    onUpdateStage: (Int, DropStageDraft) -> Unit,
+    onRemoveStage: (Int) -> Unit,
+    onAddAnotherDrop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TrainingTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val mainWeightVal = mainWeightText.toDoubleOrNull()
+    val mainRepsVal = mainRepsText.toIntOrNull() ?: 0
+    val totalReps = mainRepsVal + stages.sumOf { it.repsText.toIntOrNull() ?: 0 }
+
+    val chainSummary = buildString {
+        if (mainWeightVal != null && mainWeightVal > 0.0) {
+            append("${formatWeightTrimmed(mainWeightVal)}×$mainRepsVal")
+        } else {
+            append("$mainRepsVal reps")
+        }
+        stages.forEach { st ->
+            val w = st.weightText.toDoubleOrNull()
+            val r = st.repsText.toIntOrNull() ?: 0
+            append(" → ")
+            if (w != null && w > 0.0) {
+                append("${formatWeightTrimmed(w)}×$r")
+            } else {
+                append("$r reps")
+            }
+        }
+        append(" ${unit.label}  ·  $totalReps REPS")
+    }
+
+    Surface(
+        color = colors.warning.copy(alpha = 0.09f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
+            .testTag("drop_set_editor_$exerciseIndex"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "DROP SET · $chainSummary",
+                    style = TrainingMonoStyles.microCaption,
+                    color = colors.warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            stages.forEachIndexed { stageIdx, stage ->
+                DropStageCompactRow(
+                    label = "↳ DROP ${stageIdx + 1}",
+                    weightText = stage.weightText,
+                    repsText = stage.repsText,
+                    unit = unit,
+                    weightTag = "drop_stage_weight_${exerciseIndex}_$stageIdx",
+                    repsTag = "drop_stage_reps_${exerciseIndex}_$stageIdx",
+                    removeTag = "drop_stage_remove_${exerciseIndex}_$stageIdx",
+                    onWeightChange = { onUpdateStage(stageIdx, stage.copy(weightText = it)) },
+                    onRepsChange = { onUpdateStage(stageIdx, stage.copy(repsText = it)) },
+                    onRemove = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRemoveStage(stageIdx)
+                    },
+                )
+            }
+
+            if (stages.size < 4) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Surface(
+                        color = colors.elevatedSurface,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onAddAnotherDrop()
+                            }
+                            .testTag("drop_stage_add_another_$exerciseIndex"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "Add another weight drop",
+                                tint = colors.warning,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "ADD ANOTHER DROP",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.warning,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Lightweight inline card inside the completed sets ledger to attach a drop immediately
+ * onto the most recently logged set (e.g., already logged S1: 12 KG × 8, now attach 10 KG × 4).
+ */
+@Composable
+fun QuickAttachDropCard(
+    exerciseIndex: Int,
+    parentSetNumber: Int,
+    weightText: String,
+    repsText: String,
+    unit: WeightUnit,
+    onWeightChange: (String) -> Unit,
+    onRepsChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TrainingTheme.colors
+    val haptic = LocalHapticFeedback.current
+
+    Surface(
+        color = colors.warning.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.55f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
+            .testTag("quick_attach_drop_card_$exerciseIndex"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "↳ ADD DROP TO SET $parentSetNumber",
+                    style = TrainingMonoStyles.microCaption,
+                    color = colors.warning,
+                )
+                Surface(
+                    color = colors.warning,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onConfirm()
+                        }
+                        .testTag("confirm_attach_drop_$exerciseIndex"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Save drop set",
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "SAVE DROP",
+                            style = TrainingMonoStyles.microCaption,
+                            color = colors.onAccent,
+                        )
+                    }
+                }
+            }
+
+            DropStageCompactRow(
+                label = "DROP",
+                weightText = weightText,
+                repsText = repsText,
+                unit = unit,
+                weightTag = "quick_attach_drop_weight_$exerciseIndex",
+                repsTag = "quick_attach_drop_reps_$exerciseIndex",
+                removeTag = "cancel_attach_drop_$exerciseIndex",
+                onWeightChange = onWeightChange,
+                onRepsChange = onRepsChange,
+                onRemove = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCancel()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DropStageCompactRow(
+    label: String,
+    weightText: String,
+    repsText: String,
+    unit: WeightUnit,
+    weightTag: String,
+    repsTag: String,
+    removeTag: String,
+    onWeightChange: (String) -> Unit,
+    onRepsChange: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val colors = TrainingTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val weightStep = if (unit == WeightUnit.LB) 5.0 else if ((weightText.toDoubleOrNull() ?: 10.0) <= 20.0) 1.0 else 2.5
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = label,
+            style = TrainingMonoStyles.microCaption,
+            color = colors.warning,
+            maxLines = 1,
+        )
+
+        // Compact Weight Stepper + Input
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1.15f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.elevatedSurface)
+                .border(1.dp, colors.divider, RoundedCornerShape(8.dp))
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val cur = weightText.toDoubleOrNull() ?: 0.0
+                        onWeightChange(formatWeightTrimmed((cur - weightStep).coerceAtLeast(0.5)))
+                    },
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Remove,
+                    contentDescription = "Decrease drop weight",
+                    tint = colors.secondaryText,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            BasicTextField(
+                value = weightText,
+                onValueChange = { raw ->
+                    val cleaned = raw.filter { it.isDigit() || it == '.' }
+                    if (cleaned.count { it == '.' } <= 1) onWeightChange(cleaned)
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                cursorBrush = SolidColor(colors.warning),
+                textStyle = TrainingMonoStyles.telemetrySmall.copy(
+                    color = colors.primaryText,
+                    textAlign = TextAlign.Center,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(weightTag),
+            )
+            Text(
+                text = unit.label,
+                style = TrainingMonoStyles.microCaption,
+                color = colors.mutedText,
+            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val cur = weightText.toDoubleOrNull() ?: 0.0
+                        onWeightChange(formatWeightTrimmed(cur + weightStep))
+                    },
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Increase drop weight",
+                    tint = colors.secondaryText,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+
+        // Compact Reps Stepper + Input
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(0.95f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.elevatedSurface)
+                .border(1.dp, colors.divider, RoundedCornerShape(8.dp))
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val cur = repsText.toIntOrNull() ?: 1
+                        onRepsChange((cur - 1).coerceAtLeast(1).toString())
+                    },
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Remove,
+                    contentDescription = "Decrease drop reps",
+                    tint = colors.secondaryText,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            BasicTextField(
+                value = repsText,
+                onValueChange = { raw -> onRepsChange(raw.filter { it.isDigit() }) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                cursorBrush = SolidColor(colors.warning),
+                textStyle = TrainingMonoStyles.telemetrySmall.copy(
+                    color = colors.primaryText,
+                    textAlign = TextAlign.Center,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(repsTag),
+            )
+            Text(
+                text = "R",
+                style = TrainingMonoStyles.microCaption,
+                color = colors.mutedText,
+            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val cur = repsText.toIntOrNull() ?: 0
+                        onRepsChange((cur + 1).coerceAtMost(100).toString())
+                    },
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Increase drop reps",
+                    tint = colors.secondaryText,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.elevatedSurface)
+                .clickable(onClick = onRemove)
+                .testTag(removeTag),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Remove drop stage",
+                tint = colors.mutedText,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
+

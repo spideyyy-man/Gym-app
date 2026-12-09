@@ -30,16 +30,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +80,7 @@ import com.example.domain.model.PresetMuscleGroup
 import com.example.domain.model.StartWorkoutResult
 import com.example.domain.model.WorkoutDayPlan
 import com.example.domain.model.WorkoutSessionRecord
+import com.example.domain.usecase.ProgressiveOverloadAndHistoryCalculators
 import com.example.domain.usecase.TrainingDashboardCalculators
 import com.example.ui.theme.TrainingMonoStyles
 import com.example.ui.theme.TrainingTheme
@@ -173,10 +178,117 @@ fun WorkoutLogDestinationScreen(
         map.toMap()
     }
 
+    val missedWorkoutsThisWeek = remember(today, activePlan, data.allSessions, data.weeklyOverrides) {
+        TrainingDashboardCalculators.findMissedWorkoutsInCurrentWeek(
+            today = today,
+            plan = activePlan,
+            sessions = data.allSessions,
+            weeklyOverrides = data.weeklyOverrides,
+        )
+    }
+    val thisWeekEffectiveDays = remember(activePlan, todayWeekStart, data.weeklyOverrides) {
+        activePlan?.let {
+            TrainingDashboardCalculators.resolveEffectiveWeekDays(it, todayWeekStart, data.weeklyOverrides)
+        }.orEmpty()
+    }
+    val otherTrainableDays = remember(thisWeekEffectiveDays, today) {
+        thisWeekEffectiveDays.filter {
+            it.dayOfWeek != today.dayOfWeek() && !it.isRestDay && it.exercises.isNotEmpty()
+        }
+    }
+    val muscleFreshnessReport = remember(data.allSessions, today) {
+        ProgressiveOverloadAndHistoryCalculators.calculateMuscleFreshness(
+            allSessions = data.allSessions,
+            today = today,
+        )
+    }
+
     var startButtonState by remember { mutableStateOf(ActionButtonState.IDLE) }
     var statusBannerError by remember { mutableStateOf<String?>(null) }
+    var statusBannerInfo by remember { mutableStateOf<String?>(null) }
     var showSelectExercisesForToday by remember { mutableStateOf(false) }
     var showQuickCustomWorkoutDialog by remember { mutableStateOf(false) }
+    var switchingToDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
+
+    // 1-Tap Switch / Catch-Up Dialog: start any workout day today OR swap it with today for this week only
+    switchingToDay?.let { targetDay ->
+        val dayName = listOf("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN").getOrElse(targetDay.dayOfWeek - 1) { "DAY" }
+        AlertDialog(
+            onDismissRequest = { switchingToDay = null },
+            containerColor = colors.elevatedSurface,
+            modifier = Modifier.testTag("log_hub_switch_day_dialog"),
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    EditorialStatusTag(
+                        label = "FLEXIBLE ROTATION · $dayName",
+                        containerColor = colors.accentSubtle,
+                        contentColor = colors.accent,
+                    )
+                    Text(
+                        text = targetDay.title.uppercase(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.primaryText,
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${targetDay.exercises.size} lifts ready (${targetDay.muscleGroups.joinToString(" · ").ifBlank { "FULL SESSION" }}). Choose how you want to run it today:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText,
+                    )
+                    TrainingPrimaryButton(
+                        text = "START NOW (KEEP SCHEDULE)",
+                        trailingIcon = Icons.Filled.PlayArrow,
+                        onClick = {
+                            switchingToDay = null
+                            statusBannerError = null
+                            scope.launch {
+                                val res = repository.startWorkoutForDay(targetDay.id, scheduledDate = today)
+                                if (res is StartWorkoutResult.Error) {
+                                    statusBannerError = res.message
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("log_hub_start_other_day_now"),
+                    )
+                    if (activePlan != null) {
+                        TrainingSecondaryButton(
+                            text = "SWAP WITH TODAY (THIS WEEK ONLY)",
+                            leadingIcon = Icons.Filled.SwapHoriz,
+                            onClick = {
+                                switchingToDay = null
+                                statusBannerError = null
+                                scope.launch {
+                                    val swapped = repository.swapWeekDays(
+                                        planId = activePlan.id,
+                                        weekStart = todayWeekStart,
+                                        dayOfWeekA = today.dayOfWeek(),
+                                        dayOfWeekB = targetDay.dayOfWeek,
+                                    )
+                                    if (swapped) {
+                                        statusBannerInfo = "Swapped ${targetDay.title} into today for this week only — template unchanged."
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("log_hub_swap_day_with_today"),
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { switchingToDay = null }) {
+                    Text("CANCEL", color = colors.secondaryText)
+                }
+            },
+        )
+    }
 
     // Inline Exercise Picker attached to Today's effective schedule (writes to this week's override only)
     if (showSelectExercisesForToday && activePlan != null && effectiveToday != null) {
@@ -768,17 +880,57 @@ fun WorkoutLogDestinationScreen(
                                         color = colors.warning,
                                     )
                                 }
+                                if (statusBannerInfo != null) {
+                                    Text(
+                                        text = statusBannerInfo.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.recoveryGreen,
+                                    )
+                                }
 
                                 // Primary Start / Select actions — immediately visible above the fold
                                 if (effectiveToday.exercises.isEmpty()) {
-                                    TrainingPrimaryButton(
-                                        text = "SELECT EXERCISES FOR TODAY",
-                                        trailingIcon = Icons.Filled.Add,
-                                        onClick = { showSelectExercisesForToday = true },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("log_hub_select_exercises_button"),
-                                    )
+                                    if (effectiveToday.muscleGroups.isNotEmpty()) {
+                                        TrainingPrimaryButton(
+                                            text = "AUTO-FILL EXERCISES FOR TODAY",
+                                            trailingIcon = Icons.Filled.AutoAwesome,
+                                            onClick = {
+                                                statusBannerError = null
+                                                scope.launch {
+                                                    val added = repository.autoFillExercisesForDay(
+                                                        planId = activePlan.id,
+                                                        day = effectiveToday,
+                                                        weekStart = todayWeekStart,
+                                                        isSpecificWeek = true,
+                                                        preferredUnit = data.userProfile.preferredUnit,
+                                                    )
+                                                    if (added > 0) {
+                                                        statusBannerInfo = "Loaded $added matched exercises for today — tap Start Workout!"
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("log_hub_autofill_today_button"),
+                                        )
+                                        TrainingSecondaryButton(
+                                            text = "PICK EXERCISES MANUALLY",
+                                            leadingIcon = Icons.Filled.Add,
+                                            onClick = { showSelectExercisesForToday = true },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("log_hub_select_exercises_button"),
+                                        )
+                                    } else {
+                                        TrainingPrimaryButton(
+                                            text = "SELECT EXERCISES FOR TODAY",
+                                            trailingIcon = Icons.Filled.Add,
+                                            onClick = { showSelectExercisesForToday = true },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("log_hub_select_exercises_button"),
+                                        )
+                                    }
                                 } else {
                                     TrainingPrimaryButton(
                                         text = if (completedTodaySession != null) "START ANOTHER SESSION" else "START WORKOUT",
@@ -898,6 +1050,176 @@ fun WorkoutLogDestinationScreen(
                                                         }
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3A. Muscle Freshness & Recovery Readiness (Fitbod / RP style)
+            item(key = "log_hub_muscle_freshness") {
+                MuscleFreshnessReadinessCard(
+                    report = muscleFreshnessReport,
+                    cardTestTag = "log_hub_muscle_freshness_card",
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+            }
+
+            // 3B. Flexible Rotation: Missed Workout Catch-Up & 1-Tap Switch Today's Workout
+            if (activePlan != null && (missedWorkoutsThisWeek.isNotEmpty() || otherTrainableDays.isNotEmpty())) {
+                item(key = "log_hub_flexible_rotation") {
+                    val dayLabels = listOf("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .testTag("log_hub_flexible_rotation_section"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (missedWorkoutsThisWeek.isNotEmpty()) {
+                            val (missedDay, missedDate) = missedWorkoutsThisWeek.first()
+                            Surface(
+                                color = colors.warningSubtle,
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("log_hub_missed_catchup_card"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        EditorialStatusTag(
+                                            label = "MISSED ${missedDate.shortDayOfWeekLabel().uppercase()} · CATCH UP",
+                                            containerColor = colors.warning.copy(alpha = 0.22f),
+                                            contentColor = colors.warning,
+                                        )
+                                        Text(
+                                            text = "${missedDay.exercises.size} LIFTS",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.secondaryText,
+                                        )
+                                    }
+                                    Text(
+                                        text = missedDay.title.uppercase(),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = colors.primaryText,
+                                    )
+                                    Text(
+                                        text = "Missed earlier this week? Run it today without losing your streak or breaking next week's schedule.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        TrainingPrimaryButton(
+                                            text = "DO IT TODAY",
+                                            trailingIcon = Icons.Filled.PlayArrow,
+                                            onClick = {
+                                                statusBannerError = null
+                                                scope.launch {
+                                                    val res = repository.startWorkoutForDay(missedDay.id, scheduledDate = today)
+                                                    if (res is StartWorkoutResult.Error) {
+                                                        statusBannerError = res.message
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("log_hub_catchup_day_${missedDay.dayOfWeek}"),
+                                        )
+                                        TrainingSecondaryButton(
+                                            text = "SWAP",
+                                            leadingIcon = Icons.Filled.SwapHoriz,
+                                            onClick = {
+                                                scope.launch {
+                                                    val swapped = repository.swapWeekDays(
+                                                        planId = activePlan.id,
+                                                        weekStart = todayWeekStart,
+                                                        dayOfWeekA = today.dayOfWeek(),
+                                                        dayOfWeekB = missedDay.dayOfWeek,
+                                                    )
+                                                    if (swapped) {
+                                                        statusBannerInfo = "Moved ${missedDay.title} to today for this week only."
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("log_hub_swap_missed_day_${missedDay.dayOfWeek}"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (otherTrainableDays.isNotEmpty()) {
+                            Text(
+                                text = "FLEXIBLE ROTATION  ·  TAP ANY DAY TO RUN OR SWAP TODAY",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.mutedText,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                otherTrainableDays.forEach { candidate ->
+                                    val dayTag = dayLabels.getOrElse(candidate.dayOfWeek - 1) { "DAY" }
+                                    val switchInteraction = remember { MutableInteractionSource() }
+                                    Surface(
+                                        color = colors.secondarySurface.copy(alpha = 0.85f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.65f)),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 52.dp)
+                                            .pressableScale(switchInteraction, pressedScale = 0.95f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable(
+                                                interactionSource = switchInteraction,
+                                                indication = LocalIndication.current,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    switchingToDay = candidate
+                                                },
+                                            )
+                                            .testTag("log_hub_switch_day_${candidate.dayOfWeek}"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.SwapHoriz,
+                                                contentDescription = "Switch to ${candidate.title}",
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = "$dayTag · ${candidate.title.uppercase().take(18)}",
+                                                    style = TrainingMonoStyles.telemetrySmall,
+                                                    color = colors.primaryText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${candidate.exercises.size} LIFTS · TAP TO START OR SWAP",
+                                                    style = TrainingMonoStyles.microCaption,
+                                                    color = colors.secondaryText,
+                                                )
                                             }
                                         }
                                     }

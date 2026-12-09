@@ -39,6 +39,7 @@ import com.example.domain.model.PlannedExercise
 import com.example.domain.model.PresetMuscleGroup
 import com.example.domain.model.PresetMuscleSubgroup
 import com.example.domain.model.SessionExerciseSnapshot
+import com.example.domain.model.SessionPlanSyncPreview
 import com.example.domain.model.StartWorkoutResult
 import com.example.domain.model.UserProfile
 import com.example.domain.model.WeeklyDayOverride
@@ -77,6 +78,7 @@ class TrainingRepository(
     private val clock: ClockProvider,
     private val seeder: SampleDataSeeder = SampleDataSeeder(dao, clock),
 ) {
+    fun currentTimeMillis(): Long = clock.currentTimeMillis()
     private val startSessionMutex = Mutex()
 
     suspend fun initializeIfNeeded() {
@@ -327,8 +329,8 @@ class TrainingRepository(
     }
 
     /**
-     * Completes first-time guided setup after sign-up, persisting user preferences and
-     * optionally activating a starting split template or blank scratch plan.
+     * Completes first-time guided setup after sign-up or local guest entry, persisting user preferences,
+     * optional dated body measurements (height / bodyweight), and activating the generated or chosen schedule.
      */
     suspend fun completeOnboarding(
         displayName: String,
@@ -336,6 +338,13 @@ class TrainingRepository(
         selectedTemplate: PlanTemplate?,
         buildFromScratch: Boolean,
         customPlanName: String = "",
+        heightCm: Double? = null,
+        bodyWeightKg: Double? = null,
+        trainingFrequency: String = "",
+        trainingGoal: String = "",
+        experienceLevel: String = "",
+        equipmentPreference: String = "",
+        generatedRoutine: com.example.domain.usecase.GeneratedWeeklyRoutine? = null,
     ) {
         val existing = dao.getUserProfileSync()
         val formattedName = displayName.trim().take(40).ifBlank { existing?.displayName ?: "ATHLETE" }.uppercase()
@@ -355,10 +364,34 @@ class TrainingRepository(
                 email = activeEmail,
                 isLoggedIn = true,
                 onboardingCompleted = true,
+                trainingFrequency = trainingFrequency.trim().take(40),
+                trainingGoal = trainingGoal.trim().take(40),
+                experienceLevel = experienceLevel.trim().take(40),
+                equipmentPreference = equipmentPreference.trim().take(40),
             ),
         )
 
+        if (heightCm != null || bodyWeightKg != null) {
+            logBodyMeasurement(
+                recordedDate = clock.today(),
+                weightKg = bodyWeightKg,
+                heightCm = heightCm,
+                bodyFatPercent = null,
+                waistCm = null,
+                chestCm = null,
+                armsCm = null,
+                notes = "Initial check-in",
+            )
+        }
+
         when {
+            generatedRoutine != null -> {
+                createPlanFromGeneratedRoutine(
+                    routine = generatedRoutine,
+                    customPlanName = customPlanName,
+                    preferredUnit = preferredUnit,
+                )
+            }
             selectedTemplate != null -> {
                 createStandardAthleticPlan(
                     planName = customPlanName.ifBlank { selectedTemplate.label },
@@ -373,6 +406,58 @@ class TrainingRepository(
                 )
             }
         }
+    }
+
+    suspend fun createPlanFromGeneratedRoutine(
+        routine: com.example.domain.usecase.GeneratedWeeklyRoutine,
+        customPlanName: String = "",
+        preferredUnit: WeightUnit = WeightUnit.KG,
+    ): Long {
+        val now = clock.currentTimeMillis()
+        dao.deactivateAllPlans()
+        val planId = dao.insertPlan(
+            WorkoutPlanEntity(
+                name = customPlanName.trim().ifBlank { routine.planName }.uppercase(),
+                description = routine.description,
+                isActive = true,
+                createdDateIso = clock.today().toIsoString(),
+                updatedAtMillis = now,
+                isSampleData = false,
+            ),
+        )
+        routine.days.sortedBy { it.dayOfWeek }.forEach { day ->
+            val dayId = dao.insertWorkoutDay(
+                WorkoutDayEntity(
+                    planId = planId,
+                    dayOfWeek = day.dayOfWeek,
+                    title = day.title.trim().ifBlank { if (day.isRestDay) "REST DAY" else "TRAINING DAY" }.uppercase(),
+                    muscleGroupsCsv = if (day.isRestDay) "" else day.muscleGroups.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct().joinToString(","),
+                    isRestDay = day.isRestDay,
+                    estimatedDurationMinutes = if (day.isRestDay || day.suggestedExercises.isEmpty()) null else (day.suggestedExercises.size * 11).coerceIn(25, 90),
+                    heroImageKey = if (day.isRestDay) "recovery" else "strength",
+                    sortOrder = day.dayOfWeek - 1,
+                ),
+            )
+            if (!day.isRestDay && day.suggestedExercises.isNotEmpty()) {
+                val planned = day.suggestedExercises.mapIndexed { idx, def ->
+                    PlannedExerciseEntity(
+                        workoutDayId = dayId,
+                        name = def.name,
+                        muscleGroup = def.primaryGroup,
+                        targetSets = day.targetSets,
+                        targetReps = day.targetReps,
+                        loadType = def.loadType.name,
+                        defaultWeight = def.defaultWeightKg,
+                        weightUnit = WeightUnit.KG.name,
+                        sortOrder = idx,
+                        restSeconds = day.restSeconds,
+                        catalogExerciseId = def.id,
+                    )
+                }
+                dao.insertPlannedExercises(planned)
+            }
+        }
+        return planId
     }
 
     suspend fun signOut() {
@@ -500,7 +585,7 @@ class TrainingRepository(
                         weightUnit = parseWeightUnit(snap.weightUnit),
                         sortOrder = snap.sortOrder,
                         completedSets = setsBySnapshot[snap.id].orEmpty()
-                            .sortedBy { it.setNumber }
+                            .sortedWith(compareBy<CompletedSetEntity>({ it.setNumber }, { it.completedAtMillis }, { it.id }))
                             .map { it.toDomain() },
                         restSeconds = snap.restSeconds,
                         catalogExerciseId = snap.catalogExerciseId,
@@ -837,11 +922,18 @@ class TrainingRepository(
         markAsPr: Boolean = false,
         setType: SetType = SetType.WORKING,
         rpe: Double? = null,
+        parentSetNumber: Int? = null,
     ): Long {
         require(reps > 0) { "Reps must be positive" }
         val existingSets = dao.getCompletedSetsForSessionSync(sessionId)
             .filter { it.sessionExerciseId == sessionExerciseId }
-        val nextSetNumber = (existingSets.maxOfOrNull { it.setNumber } ?: 0) + 1
+        val resolvedSetNumber = if (setType == SetType.DROP_SET) {
+            parentSetNumber?.coerceAtLeast(1)
+                ?: existingSets.maxOfOrNull { it.setNumber }?.takeIf { it > 0 }
+                ?: 1
+        } else {
+            (existingSets.maxOfOrNull { it.setNumber } ?: 0) + 1
+        }
         val normalizedRpe = rpe?.coerceIn(6.0, 10.0)
         val effectivePr = if (setType == SetType.WARMUP) false else markAsPr
 
@@ -849,7 +941,7 @@ class TrainingRepository(
             CompletedSetEntity(
                 sessionId = sessionId,
                 sessionExerciseId = sessionExerciseId,
-                setNumber = nextSetNumber,
+                setNumber = resolvedSetNumber,
                 reps = reps,
                 weight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) weight?.takeIf { it > 0.0 } else null,
                 weightUnit = weightUnit.name,
@@ -872,6 +964,61 @@ class TrainingRepository(
         return insertedId
     }
 
+    /**
+     * Logs a primary set together with one or more immediate drop-set extensions
+     * (e.g., 12 kg × 8 followed immediately at failure by 10 kg × 4) under the same setNumber.
+     */
+    suspend fun logSetWithDrops(
+        sessionId: Long,
+        sessionExerciseId: Long,
+        primaryReps: Int,
+        primaryWeight: Double?,
+        weightUnit: WeightUnit,
+        loadType: ExerciseLoadType,
+        markAsPr: Boolean = false,
+        primarySetType: SetType = SetType.WORKING,
+        rpe: Double? = null,
+        drops: List<com.example.domain.model.DropSetStageInput>,
+    ): Long {
+        val effectivePrimaryType = if (primarySetType == SetType.DROP_SET) SetType.WORKING else primarySetType
+        val primaryId = logSet(
+            sessionId = sessionId,
+            sessionExerciseId = sessionExerciseId,
+            reps = primaryReps,
+            weight = primaryWeight,
+            weightUnit = weightUnit,
+            loadType = loadType,
+            markAsPr = markAsPr,
+            setType = effectivePrimaryType,
+            rpe = rpe,
+        )
+        if (drops.isNotEmpty()) {
+            val primaryRow = dao.getCompletedSetByIdSync(primaryId)
+            val parentNum = primaryRow?.setNumber ?: 1
+            val baseMillis = primaryRow?.completedAtMillis ?: clock.currentTimeMillis()
+            drops.forEachIndexed { idx, drop ->
+                if (drop.reps > 0) {
+                    dao.insertCompletedSet(
+                        CompletedSetEntity(
+                            sessionId = sessionId,
+                            sessionExerciseId = sessionExerciseId,
+                            setNumber = parentNum,
+                            reps = drop.reps,
+                            weight = if (loadType == ExerciseLoadType.EXTERNAL_WEIGHT) drop.weight?.takeIf { it > 0.0 } else null,
+                            weightUnit = weightUnit.name,
+                            loadType = loadType.name,
+                            isPersonalRecord = false,
+                            completedAtMillis = baseMillis + idx + 1L,
+                            setType = SetType.DROP_SET.name,
+                            rpe = null,
+                        ),
+                    )
+                }
+            }
+        }
+        return primaryId
+    }
+
     suspend fun updateCompletedSet(
         setId: Long,
         reps: Int,
@@ -884,9 +1031,15 @@ class TrainingRepository(
     ) {
         require(reps > 0) { "Reps must be positive" }
         val existing = dao.getCompletedSetByIdSync(setId) ?: return
+        val parentSession = dao.getSessionByIdSync(existing.sessionId)
         val loadType = parseLoadType(existing.loadType)
         val resolvedSetType = setType ?: parseSetType(existing.setType)
         val effectivePr = if (resolvedSetType == SetType.WARMUP) false else isPersonalRecord
+        val auditEditedAt = if (parentSession?.status == SessionStatus.COMPLETED.name) {
+            clock.currentTimeMillis()
+        } else {
+            existing.editedAtMillis
+        }
         dao.updateCompletedSet(
             existing.copy(
                 reps = reps.coerceIn(1, 500),
@@ -895,6 +1048,7 @@ class TrainingRepository(
                 isPersonalRecord = effectivePr,
                 setType = resolvedSetType.name,
                 rpe = if (updateRpe) rpe?.coerceIn(6.0, 10.0) else existing.rpe,
+                editedAtMillis = auditEditedAt,
             ),
         )
     }
@@ -992,6 +1146,196 @@ class TrainingRepository(
     }
 
     /**
+     * Detects whether a session started from a workout plan diverged from its source plan day
+     * (swapped, added, or skipped exercises, or updated working set count / load).
+     * Used on Finish to offer 1-tap "Update Plan From Today's Workout" without ever altering past history.
+     */
+    suspend fun detectSessionPlanDivergence(sessionId: Long): SessionPlanSyncPreview? {
+        val session = dao.getSessionByIdSync(sessionId) ?: return null
+        val sourcePlanId = session.sourcePlanId ?: return null
+        val sourceDayId = session.sourceWorkoutDayId ?: return null
+        val sourceDay = dao.getWorkoutDaySync(sourceDayId) ?: return null
+
+        val snapshots = dao.getSessionSnapshotsSync(sessionId).sortedBy { it.sortOrder }
+        val activeSnapshots = snapshots.filter { !it.isSkipped }
+        if (activeSnapshots.isEmpty()) return null
+
+        val setsBySnapshot = dao.getCompletedSetsForSessionSync(sessionId).groupBy { it.sessionExerciseId }
+        val scheduledDate = TrainingDate.fromIsoStringOrNull(session.scheduledDateIso) ?: clock.today()
+        val weekStartIso = scheduledDate.startOfIsoWeek().toIsoString()
+        val weekOverride = dao.getWeeklyOverrideSync(sourcePlanId, weekStartIso, sourceDay.dayOfWeek)
+
+        data class BaselineEx(
+            val id: Long,
+            val name: String,
+            val targetSets: Int,
+            val defaultWeight: Double?,
+        )
+        val baseline = if (weekOverride != null) {
+            dao.getWeeklyOverrideExercisesSync(weekOverride.id).map {
+                BaselineEx(it.id, it.name, it.targetSets, it.defaultWeight)
+            }
+        } else {
+            dao.getPlannedExercisesForDaySync(sourceDayId).map {
+                BaselineEx(it.id, it.name, it.targetSets, it.defaultWeight)
+            }
+        }
+        val baselineById = baseline.associateBy { it.id }
+        val baselineNamesLower = baseline.map { it.name.trim().lowercase() }.toSet()
+
+        var addedCount = 0
+        var replacedCount = 0
+        val removedCount = snapshots.count { it.isSkipped }
+        var loadOrSetUpdatesCount = 0
+
+        activeSnapshots.forEach { snap ->
+            val snapNameLower = snap.exerciseName.trim().lowercase()
+            val linkedBase = snap.sourcePlannedExerciseId?.let { baselineById[it] }
+            when {
+                linkedBase != null && !linkedBase.name.equals(snap.exerciseName, ignoreCase = true) -> {
+                    replacedCount++
+                }
+                linkedBase == null && snapNameLower !in baselineNamesLower -> {
+                    addedCount++
+                }
+                else -> {
+                    val matchedBase = linkedBase ?: baseline.firstOrNull { it.name.equals(snap.exerciseName, ignoreCase = true) }
+                    if (matchedBase != null) {
+                        val workingSets = setsBySnapshot[snap.id].orEmpty().filter { it.setType != SetType.WARMUP.name }
+                        val loggedSetsCount = workingSets.size
+                        val topWeight = workingSets.mapNotNull { it.weight }.maxOrNull()
+                        val setsChanged = loggedSetsCount > 0 && loggedSetsCount != matchedBase.targetSets
+                        val weightChanged = topWeight != null &&
+                            (matchedBase.defaultWeight == null || kotlin.math.abs(topWeight - matchedBase.defaultWeight) >= 1.0)
+                        if (setsChanged || weightChanged) {
+                            loadOrSetUpdatesCount++
+                        }
+                    }
+                }
+            }
+        }
+
+        val summaryParts = buildList {
+            if (replacedCount > 0) add("$replacedCount swapped")
+            if (addedCount > 0) add("$addedCount added")
+            if (removedCount > 0) add("$removedCount skipped")
+            if (loadOrSetUpdatesCount > 0) add("$loadOrSetUpdatesCount target load/set update${if (loadOrSetUpdatesCount == 1) "" else "s"}")
+        }
+        if (summaryParts.isEmpty()) return null
+
+        return SessionPlanSyncPreview(
+            sessionId = sessionId,
+            sourcePlanId = sourcePlanId,
+            sourceWorkoutDayId = sourceDayId,
+            dayTitle = weekOverride?.title ?: sourceDay.title,
+            addedCount = addedCount,
+            replacedCount = replacedCount,
+            removedCount = removedCount,
+            loadOrSetUpdatesCount = loadOrSetUpdatesCount,
+            summaryLine = summaryParts.joinToString(" · "),
+        )
+    }
+
+    /**
+     * Evolves the source workout plan day (base template + current week override if present)
+     * from a completed session's actual exercises, set counts, and top working weights.
+     * Completed historical sessions remain completely immutable.
+     */
+    suspend fun syncCompletedSessionToPlan(sessionId: Long): Boolean {
+        val session = dao.getSessionByIdSync(sessionId) ?: return false
+        val sourcePlanId = session.sourcePlanId ?: return false
+        val sourceDayId = session.sourceWorkoutDayId ?: return false
+        val sourceDay = dao.getWorkoutDaySync(sourceDayId) ?: return false
+
+        val activeSnapshots = dao.getSessionSnapshotsSync(sessionId)
+            .sortedBy { it.sortOrder }
+            .filter { !it.isSkipped }
+        if (activeSnapshots.isEmpty()) return false
+
+        val setsBySnapshot = dao.getCompletedSetsForSessionSync(sessionId).groupBy { it.sessionExerciseId }
+        val existingPlannedById = dao.getPlannedExercisesForDaySync(sourceDayId).associateBy { it.id }
+
+        val evolvedPlanned = activeSnapshots.mapIndexed { idx, snap ->
+            val workingSets = setsBySnapshot[snap.id].orEmpty().filter { it.setType != SetType.WARMUP.name }
+            val resolvedSets = if (workingSets.isNotEmpty()) workingSets.size.coerceIn(1, 12) else snap.targetSets
+            val topWorking = workingSets.maxByOrNull { (it.weight ?: 0.0) * it.reps }
+            val resolvedWeight = if (snap.loadType == ExerciseLoadType.EXTERNAL_WEIGHT.name) {
+                topWorking?.weight ?: snap.defaultWeight
+            } else {
+                null
+            }
+            val resolvedUnit = topWorking?.weightUnit ?: snap.weightUnit
+            val resolvedReps = topWorking?.reps?.coerceIn(1, 100) ?: snap.targetReps
+            val existingNotes = snap.sourcePlannedExerciseId?.let { existingPlannedById[it]?.notes }.orEmpty()
+
+            PlannedExerciseEntity(
+                workoutDayId = sourceDayId,
+                name = snap.exerciseName,
+                muscleGroup = snap.muscleGroup,
+                targetSets = resolvedSets,
+                targetReps = resolvedReps,
+                loadType = snap.loadType,
+                defaultWeight = resolvedWeight,
+                weightUnit = resolvedUnit,
+                sortOrder = idx,
+                restSeconds = snap.restSeconds,
+                catalogExerciseId = snap.catalogExerciseId,
+                notes = existingNotes,
+            )
+        }
+
+        dao.deletePlannedExercisesForDay(sourceDayId)
+        dao.insertPlannedExercises(evolvedPlanned)
+
+        val mergedMuscles = (
+            sourceDay.muscleGroupsCsv.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() } +
+                evolvedPlanned.map { it.muscleGroup.trim().uppercase() }
+            ).distinct()
+        dao.updateWorkoutDay(
+            sourceDay.copy(
+                muscleGroupsCsv = mergedMuscles.joinToString(","),
+                estimatedDurationMinutes = (evolvedPlanned.size * 10 + 10).coerceIn(20, 95),
+            ),
+        )
+
+        // If a week-specific override also exists for this session's week+day, keep it synced too
+        val scheduledDate = TrainingDate.fromIsoStringOrNull(session.scheduledDateIso) ?: clock.today()
+        val weekStartIso = scheduledDate.startOfIsoWeek().toIsoString()
+        val existingOverride = dao.getWeeklyOverrideSync(sourcePlanId, weekStartIso, sourceDay.dayOfWeek)
+        if (existingOverride != null) {
+            dao.upsertWeeklyDayOverrideAtomically(
+                planId = sourcePlanId,
+                weekStartIso = weekStartIso,
+                dayOfWeek = sourceDay.dayOfWeek,
+                title = existingOverride.title,
+                muscleGroupsCsv = mergedMuscles.joinToString(","),
+                isRestDay = false,
+                estimatedDurationMinutes = (evolvedPlanned.size * 10 + 10).coerceIn(20, 95),
+                heroImageKey = existingOverride.heroImageKey,
+                updatedAtMillis = clock.currentTimeMillis(),
+                exercises = evolvedPlanned.mapIndexed { idx, ex ->
+                    WeeklyOverrideExerciseEntity(
+                        overrideId = 0,
+                        name = ex.name,
+                        muscleGroup = ex.muscleGroup,
+                        targetSets = ex.targetSets,
+                        targetReps = ex.targetReps,
+                        loadType = ex.loadType,
+                        defaultWeight = ex.defaultWeight,
+                        weightUnit = ex.weightUnit,
+                        sortOrder = idx,
+                        restSeconds = ex.restSeconds,
+                        catalogExerciseId = ex.catalogExerciseId,
+                        notes = ex.notes,
+                    )
+                },
+            )
+        }
+
+        return true
+    }
+
+    /**
      * Cancels an in-progress session honestly:
      * - Never reports inflated wall-clock idle durations (durationSeconds = null).
      * - Never counts toward completed sessions, weekly consistency, or PRs.
@@ -1084,6 +1428,7 @@ class TrainingRepository(
         description: String,
         daySpecs: List<DayMuscleAssignmentSpec>,
         createdDate: TrainingDate = clock.today(),
+        autoFillExercises: Boolean = false,
     ): Long {
         val trimmedName = planName.trim().ifBlank { "WEEKLY MUSCLE SCHEDULE" }
         val now = clock.currentTimeMillis()
@@ -1099,6 +1444,7 @@ class TrainingRepository(
             ),
         )
         val specsByDow = daySpecs.associateBy { it.dayOfWeek }
+        val usedExerciseIds = mutableSetOf<String>()
         for (dow in 1..7) {
             val spec = specsByDow[dow]
             val cleanMuscles = spec?.muscleGroups
@@ -1114,7 +1460,7 @@ class TrainingRepository(
                 else -> "DAY $dow TRAINING"
             }.uppercase()
 
-            dao.insertWorkoutDay(
+            val dayId = dao.insertWorkoutDay(
                 WorkoutDayEntity(
                     planId = planId,
                     dayOfWeek = dow,
@@ -1126,8 +1472,93 @@ class TrainingRepository(
                     sortOrder = dow - 1,
                 ),
             )
+
+            if (autoFillExercises && !isRest && cleanMuscles.isNotEmpty()) {
+                val suggested = com.example.domain.usecase.RoutineGenerator.suggestExercisesForMuscles(
+                    muscles = cleanMuscles,
+                    targetCount = 4,
+                    avoidIds = usedExerciseIds,
+                )
+                if (suggested.isNotEmpty()) {
+                    suggested.forEach { usedExerciseIds.add(it.id) }
+                    dao.insertPlannedExercises(
+                        suggested.mapIndexed { idx, def ->
+                            PlannedExerciseEntity(
+                                workoutDayId = dayId,
+                                name = def.name,
+                                muscleGroup = def.primaryGroup,
+                                targetSets = def.defaultSets,
+                                targetReps = def.defaultReps,
+                                loadType = def.loadType.name,
+                                defaultWeight = def.defaultWeightKg,
+                                weightUnit = WeightUnit.KG.name,
+                                sortOrder = idx,
+                                restSeconds = def.defaultRestSeconds,
+                                catalogExerciseId = def.id,
+                            )
+                        },
+                    )
+                }
+            }
         }
         return planId
+    }
+
+    /**
+     * 1-tap Auto-Fill Exercises for any training day that has muscles assigned.
+     * Works seamlessly for both Specific Week overrides and Default Template days.
+     */
+    suspend fun autoFillExercisesForDay(
+        planId: Long,
+        day: WorkoutDayPlan,
+        weekStart: TrainingDate?,
+        isSpecificWeek: Boolean,
+        preferredUnit: WeightUnit = WeightUnit.KG,
+        targetCount: Int = 4,
+    ): Int {
+        if (day.isRestDay || day.muscleGroups.isEmpty()) return 0
+        val existingIds = day.exercises.mapNotNull { it.catalogExerciseId }.toSet()
+        val existingNames = day.exercises.map { it.name.lowercase() }.toSet()
+        val suggested = com.example.domain.usecase.RoutineGenerator.suggestExercisesForMuscles(
+            muscles = day.muscleGroups,
+            targetCount = targetCount,
+            avoidIds = existingIds,
+        ).filterNot { it.name.lowercase() in existingNames }
+
+        if (suggested.isEmpty()) return 0
+
+        suggested.forEach { def ->
+            if (isSpecificWeek && weekStart != null) {
+                addExerciseToWeekDayOverride(
+                    planId = planId,
+                    weekStart = weekStart,
+                    dayOfWeek = day.dayOfWeek,
+                    name = def.name,
+                    muscleGroup = def.primaryGroup,
+                    targetSets = def.defaultSets,
+                    targetReps = def.defaultReps,
+                    loadType = def.loadType,
+                    defaultWeight = def.defaultWeightKg,
+                    weightUnit = preferredUnit,
+                    restSeconds = def.defaultRestSeconds,
+                    catalogExerciseId = def.id,
+                )
+            } else {
+                addPlannedExerciseToDay(
+                    workoutDayId = day.id,
+                    name = def.name,
+                    muscleGroup = def.primaryGroup,
+                    targetSets = def.defaultSets,
+                    targetReps = def.defaultReps,
+                    loadType = def.loadType,
+                    defaultWeight = def.defaultWeightKg,
+                    weightUnit = preferredUnit,
+                    restSeconds = def.defaultRestSeconds,
+                    catalogExerciseId = def.id,
+                )
+            }
+        }
+        return suggested.size
     }
 
     // --- Week-Specific Schedule Overrides (Isolates edits to ONE specific ISO week) ---
@@ -1245,6 +1676,119 @@ class TrainingRepository(
                 isRestDay = day.isRestDay,
                 estimatedDurationMinutes = day.estimatedDurationMinutes,
                 explicitExercises = if (day.isRestDay) emptyList() else day.exercises,
+            )
+        }
+    }
+
+    /**
+     * Swaps two weekdays ([dayOfWeekA] and [dayOfWeekB]) for a single ISO week ONLY
+     * using week-specific overrides. The reusable plan template and other weeks remain untouched.
+     */
+    suspend fun swapWeekDays(
+        planId: Long,
+        weekStart: TrainingDate,
+        dayOfWeekA: Int,
+        dayOfWeekB: Int,
+    ): Boolean {
+        if (dayOfWeekA == dayOfWeekB || dayOfWeekA !in 1..7 || dayOfWeekB !in 1..7) return false
+        val monday = weekStart.startOfIsoWeek()
+        val mondayIso = monday.toIsoString()
+        val baseDays = dao.getWorkoutDaysForPlanSync(planId).associateBy { it.dayOfWeek }
+
+        suspend fun resolveSnapshot(dow: Int): WorkoutDayPlan? {
+            val override = dao.getWeeklyOverrideSync(planId, mondayIso, dow)
+            val base = baseDays[dow]
+            if (override != null) {
+                val exs = dao.getWeeklyOverrideExercisesSync(override.id).map { it.toDomain() }
+                return WorkoutDayPlan(
+                    id = base?.id ?: -override.id,
+                    planId = planId,
+                    dayOfWeek = dow,
+                    title = override.title,
+                    muscleGroups = override.muscleGroupsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                    isRestDay = override.isRestDay,
+                    estimatedDurationMinutes = override.estimatedDurationMinutes,
+                    heroImageKey = override.heroImageKey,
+                    exercises = exs,
+                    isWeekCustomized = true,
+                    weekOverrideId = override.id,
+                )
+            }
+            if (base != null) {
+                val exs = dao.getPlannedExercisesForDaySync(base.id).map { it.toDomain() }
+                return WorkoutDayPlan(
+                    id = base.id,
+                    planId = base.planId,
+                    dayOfWeek = base.dayOfWeek,
+                    title = base.title,
+                    muscleGroups = base.muscleGroupsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                    isRestDay = base.isRestDay,
+                    estimatedDurationMinutes = base.estimatedDurationMinutes,
+                    heroImageKey = base.heroImageKey,
+                    exercises = exs,
+                )
+            }
+            return null
+        }
+
+        val resolvedA = resolveSnapshot(dayOfWeekA) ?: return false
+        val resolvedB = resolveSnapshot(dayOfWeekB) ?: return false
+
+        saveWeekDayOverride(
+            planId = planId,
+            weekStart = monday,
+            dayOfWeek = dayOfWeekA,
+            title = resolvedB.title,
+            muscleGroups = resolvedB.muscleGroups,
+            isRestDay = resolvedB.isRestDay,
+            estimatedDurationMinutes = resolvedB.estimatedDurationMinutes,
+            explicitExercises = if (resolvedB.isRestDay) emptyList() else resolvedB.exercises,
+        )
+        saveWeekDayOverride(
+            planId = planId,
+            weekStart = monday,
+            dayOfWeek = dayOfWeekB,
+            title = resolvedA.title,
+            muscleGroups = resolvedA.muscleGroups,
+            isRestDay = resolvedA.isRestDay,
+            estimatedDurationMinutes = resolvedA.estimatedDurationMinutes,
+            explicitExercises = if (resolvedA.isRestDay) emptyList() else resolvedA.exercises,
+        )
+        return true
+    }
+
+    /**
+     * Restores an entire ISO week back to the reusable plan template by clearing all overrides
+     * for [weekStart]. Never affects any other week or completed sessions.
+     */
+    suspend fun resetWeekFromTemplate(
+        planId: Long,
+        weekStart: TrainingDate,
+    ) {
+        dao.deleteWeeklyOverridesForWeek(
+            planId = planId,
+            weekStartIso = weekStart.startOfIsoWeek().toIsoString(),
+        )
+    }
+
+    /**
+     * Clears an entire ISO week into an isolated blank schedule (all 7 days set to unassigned rest days)
+     * so the user can build a custom week from scratch without modifying the reusable template or prior weeks.
+     */
+    suspend fun clearWeekToBlank(
+        planId: Long,
+        weekStart: TrainingDate,
+    ) {
+        for (dow in 1..7) {
+            saveWeekDayOverride(
+                planId = planId,
+                weekStart = weekStart,
+                dayOfWeek = dow,
+                title = "REST DAY",
+                muscleGroups = emptyList(),
+                isRestDay = true,
+                estimatedDurationMinutes = null,
+                explicitExercises = emptyList(),
             )
         }
     }
@@ -1761,6 +2305,7 @@ class TrainingRepository(
     suspend fun logBodyMeasurement(
         recordedDate: TrainingDate = clock.today(),
         weightKg: Double?,
+        heightCm: Double? = null,
         bodyFatPercent: Double?,
         waistCm: Double?,
         chestCm: Double?,
@@ -1771,6 +2316,7 @@ class TrainingRepository(
             BodyMeasurementEntity(
                 recordedDateIso = recordedDate.toIsoString(),
                 weightKg = weightKg?.takeIf { it > 0.0 }?.coerceIn(20.0, 400.0),
+                heightCm = heightCm?.takeIf { it > 0.0 }?.coerceIn(80.0, 260.0),
                 bodyFatPercent = bodyFatPercent?.takeIf { it > 0.0 }?.coerceIn(2.0, 65.0),
                 waistCm = waistCm?.takeIf { it > 0.0 }?.coerceIn(40.0, 220.0),
                 chestCm = chestCm?.takeIf { it > 0.0 }?.coerceIn(50.0, 220.0),
@@ -1803,14 +2349,17 @@ class TrainingRepository(
 
     /**
      * Generates a full-fidelity offline JSON export of user preferences, all plans/days/exercises,
-     * custom anatomical muscles & exercises, and complete workout history snapshots & sets.
+     * week-specific overrides, custom anatomical muscles & exercises, body measurements,
+     * and complete workout history snapshots & sets.
      * NEVER exports password hashes, salts, or recovery credentials.
      */
     suspend fun exportLocalBackupJson(): String {
         val snapshot = dashboardDataFlow.first()
+        val measurements = dao.getAllBodyMeasurementsSync().map { it.toDomain() }
         return TrainingBackupSerializer.exportToJson(
             snapshot = snapshot,
             exportedAtDate = clock.today(),
+            bodyMeasurements = measurements,
         )
     }
 
@@ -1835,6 +2384,10 @@ class TrainingRepository(
                     currentProfile.copy(
                         displayName = parsed.displayName?.uppercase() ?: currentProfile.displayName,
                         preferredUnit = parsed.preferredUnit?.name ?: currentProfile.preferredUnit,
+                        trainingFrequency = parsed.trainingFrequency ?: currentProfile.trainingFrequency,
+                        trainingGoal = parsed.trainingGoal ?: currentProfile.trainingGoal,
+                        experienceLevel = parsed.experienceLevel ?: currentProfile.experienceLevel,
+                        equipmentPreference = parsed.equipmentPreference ?: currentProfile.equipmentPreference,
                         isSampleDataActive = false,
                     ),
                 )
@@ -1843,6 +2396,7 @@ class TrainingRepository(
                 plansRestored = parsed.plans.size,
                 sessionsRestored = parsed.sessions.size,
                 customExercisesRestored = parsed.customExercises.size,
+                bodyMeasurementsRestored = parsed.bodyMeasurements.size,
             )
         }.getOrElse { err ->
             BackupRestoreResult.Error("Restore failed: ${err.message ?: "unexpected error"}")
@@ -1870,6 +2424,10 @@ class TrainingRepository(
                 email = email,
                 isLoggedIn = isLoggedIn,
                 onboardingCompleted = onboardingCompleted,
+                trainingFrequency = trainingFrequency,
+                trainingGoal = trainingGoal,
+                experienceLevel = experienceLevel,
+                equipmentPreference = equipmentPreference,
             )
         }
 
@@ -1918,18 +2476,21 @@ class TrainingRepository(
         completedAtMillis = completedAtMillis,
         setType = parseSetType(setType),
         rpe = rpe,
+        editedAtMillis = editedAtMillis,
     )
 
     private fun BodyMeasurementEntity.toDomain(): BodyMeasurementRecord = BodyMeasurementRecord(
         id = id,
         recordedDate = TrainingDate.fromIsoStringOrNull(recordedDateIso) ?: clock.today(),
         weightKg = weightKg,
+        heightCm = heightCm,
         bodyFatPercent = bodyFatPercent,
         waistCm = waistCm,
         chestCm = chestCm,
         armsCm = armsCm,
         notes = notes,
         recordedAtMillis = recordedAtMillis,
+        isSampleData = isSampleData,
     )
 
     private fun parseSetType(raw: String): SetType =

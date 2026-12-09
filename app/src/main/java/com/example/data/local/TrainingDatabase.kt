@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CustomExerciseEntity::class,
         BodyMeasurementEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class TrainingDatabase : RoomDatabase() {
@@ -204,6 +204,17 @@ abstract class TrainingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE user_profile ADD COLUMN trainingFrequency TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE user_profile ADD COLUMN trainingGoal TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE user_profile ADD COLUMN experienceLevel TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE user_profile ADD COLUMN equipmentPreference TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE completed_sets ADD COLUMN editedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE body_measurements ADD COLUMN heightCm REAL")
+            }
+        }
+
         @Volatile
         private var instance: TrainingDatabase? = null
 
@@ -214,7 +225,14 @@ abstract class TrainingDatabase : RoomDatabase() {
                     TrainingDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                    )
                     .build()
                     .also { instance = it }
             }

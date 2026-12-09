@@ -43,6 +43,10 @@ data class UserProfileEntity(
     val email: String = "",
     val isLoggedIn: Boolean = false,
     val onboardingCompleted: Boolean = false,
+    val trainingFrequency: String = "",
+    val trainingGoal: String = "",
+    val experienceLevel: String = "",
+    val equipmentPreference: String = "",
 )
 
 /**
@@ -296,6 +300,7 @@ data class CompletedSetEntity(
     val completedAtMillis: Long,
     val setType: String = SetType.WORKING.name,
     val rpe: Double? = null,
+    val editedAtMillis: Long? = null,
 )
 
 /**
@@ -309,6 +314,7 @@ data class BodyMeasurementEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val recordedDateIso: String,
     val weightKg: Double? = null,
+    val heightCm: Double? = null,
     val bodyFatPercent: Double? = null,
     val waistCm: Double? = null,
     val chestCm: Double? = null,

@@ -308,6 +308,7 @@ fun HomeDashboardScreen(
                             onResumeSession = onResumeWorkout,
                             onViewSummary = onViewSummary,
                             onOpenPlans = onCreateFirstPlan,
+                            onSwitchWorkout = onOpenWorkoutLog,
                         )
                     }
 

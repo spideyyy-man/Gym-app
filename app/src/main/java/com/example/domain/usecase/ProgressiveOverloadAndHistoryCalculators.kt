@@ -4,6 +4,8 @@ import com.example.core.time.TrainingDate
 import com.example.data.local.ExerciseLoadType
 import com.example.data.local.SessionStatus
 import com.example.data.local.WeightUnit
+import com.example.data.local.SetType
+import com.example.domain.model.ExerciseReferenceCatalog
 import com.example.domain.model.PresetMuscleGroup
 import com.example.domain.model.PresetMuscleSubgroup
 import com.example.domain.model.WorkoutSessionRecord
@@ -42,6 +44,8 @@ data class ExerciseOverloadItem(
     val repDeltaLabel: String? = null,
     val previousEstimated1Rm: Double? = null,
     val latestEstimated1Rm: Double? = null,
+    val coachingFeedback: String = "",
+    val threeSessionRisingTrend: Boolean = false,
 )
 
 data class ProgressiveOverloadSummary(
@@ -58,6 +62,7 @@ data class StrengthChartPoint(
     val loggedWeightConverted: Double,
     val reps: Int,
     val estimated1RmConverted: Double,
+    val sessionId: Long = 0L,
 )
 
 data class PersonalRecordComparisonItem(
@@ -110,12 +115,22 @@ data class MuscleDistributionItem(
     val sessionCount: Int,
     val shareFraction: Float,
     val weeklyFrequency: Double = 0.0,
+    val directSets: Int = totalSets,
+    val indirectWeightedSets: Double = 0.0,
+    val effectiveSets: Double = totalSets.toDouble(),
+)
+
+data class IndirectMuscleCredit(
+    val muscleGroup: String,
+    val indirectWeightedSets: Double,
 )
 
 data class MuscleProgressionReport(
     val trainedMuscles: List<MuscleDistributionItem>,
     val neglectedMuscles: List<String>,
     val activeWeeksSpan: Int,
+    val indirectOnlyCredits: List<IndirectMuscleCredit> = emptyList(),
+    val weightingDisclosure: String = "Model: Direct primary = 1.0× working set · Secondary synergist = 0.5× credit",
 )
 
 data class TrainingFrequencySummary(
@@ -129,6 +144,47 @@ enum class HistoryStatusFilter(val label: String) {
     COMPLETED("COMPLETED"),
     INCOMPLETE("INCOMPLETE"),
 }
+
+enum class ProgressionActionBadge(val label: String) {
+    ADD_WEIGHT("ADD WEIGHT"),
+    ADD_REP("+1 REP TARGET"),
+    CONSOLIDATE("CONSOLIDATE"),
+}
+
+/**
+ * Alpha Progression / RP Hypertrophy style next-session target recommendation
+ * derived strictly from real prior completed working sets and optional RPE.
+ */
+data class NextProgressionTarget(
+    val suggestedWeight: Double?, // In caller's preferredUnit (null for bodyweight)
+    val suggestedReps: Int,
+    val unit: WeightUnit,
+    val badge: ProgressionActionBadge,
+    val targetDisplay: String,
+    val rationale: String,
+)
+
+enum class MuscleRecoveryStatus(val label: String) {
+    FRESH("READY"),
+    RECOVERING("RECOVERING"),
+    FATIGUED("FATIGUED"),
+}
+
+data class MuscleFreshnessItem(
+    val muscleGroup: String,
+    val freshnessPercent: Int, // 10..100
+    val status: MuscleRecoveryStatus,
+    val lastTrainedLabel: String, // "TODAY", "YESTERDAY", "2D AGO", "3D AGO", "FRESH"
+    val recentWeightedSets: Double,
+)
+
+data class MuscleFreshnessReport(
+    val items: List<MuscleFreshnessItem>,
+    val freshestMuscles: List<String>,
+    val fatiguedMuscles: List<String>,
+    val coachingSummary: String,
+    val hasRecentTraining: Boolean,
+)
 
 /**
  * Pure domain calculators for TRAINING 2.1 Progress, Honest Progressive Overload,
@@ -241,6 +297,34 @@ object ProgressiveOverloadAndHistoryCalculators {
                 }
             }
 
+            val threeSessionRising = if (entries.size >= 3) {
+                val last3 = entries.takeLast(3)
+                if (last3.all { it.isWeighted }) {
+                    val e0 = last3[0].estimated1Rm ?: 0.0
+                    val e1 = last3[1].estimated1Rm ?: 0.0
+                    val e2 = last3[2].estimated1Rm ?: 0.0
+                    e2 > e1 + 0.05 && e1 > e0 + 0.05
+                } else {
+                    last3[2].repsAtTopSet > last3[1].repsAtTopSet && last3[1].repsAtTopSet > last3[0].repsAtTopSet
+                }
+            } else {
+                false
+            }
+
+            val coachingFeedback = when {
+                previous == null -> "Baseline logged ($latestSummary) — repeat next workout to track overload."
+                status == OverloadStatus.PROGRESSED && threeSessionRising ->
+                    "Last 3 sessions trending up · $previousSummary → $latestSummary ($deltaLabel)."
+                status == OverloadStatus.PROGRESSED ->
+                    "Last time: $previousSummary · Latest: $latestSummary ($deltaLabel)."
+                status == OverloadStatus.HEAVIER_LOWER_REPS ->
+                    "Heavier load, fewer reps ($previousSummary → $latestSummary) — build reps back up to confirm overload."
+                status == OverloadStatus.STEADY ->
+                    "Performance steady at $latestSummary — aim for +1 rep or a small load step next session."
+                else ->
+                    "Lighter than prior session ($previousSummary → $latestSummary) — note recovery or fatigue."
+            }
+
             ExerciseOverloadItem(
                 exerciseName = exerciseName,
                 muscleGroup = latest.muscleGroup,
@@ -256,6 +340,8 @@ object ProgressiveOverloadAndHistoryCalculators {
                 repDeltaLabel = repDeltaLabel,
                 previousEstimated1Rm = previous?.estimated1Rm,
                 latestEstimated1Rm = latest.estimated1Rm,
+                coachingFeedback = coachingFeedback,
+                threeSessionRisingTrend = threeSessionRising,
             )
         }.sortedWith(
             compareBy<ExerciseOverloadItem> { item ->
@@ -266,7 +352,7 @@ object ProgressiveOverloadAndHistoryCalculators {
                     OverloadStatus.DELOAD -> 3
                     OverloadStatus.BASELINE -> 4
                 }
-            }.thenByDescending { it.sessionCount }.thenBy { it.exerciseName },
+            }.thenByDescending { it.threeSessionRisingTrend }.thenByDescending { it.sessionCount }.thenBy { it.exerciseName },
         )
 
         return ProgressiveOverloadSummary(
@@ -294,8 +380,12 @@ object ProgressiveOverloadAndHistoryCalculators {
         val map = linkedMapOf<String, MutableList<StrengthChartPoint>>()
         completed.forEach { session ->
             session.exerciseSnapshots.forEach { ex ->
+                if (ex.isSkipped) return@forEach
                 val weightedSets = ex.completedSets.filter {
-                    it.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && (it.weight ?: 0.0) > 0.0 && it.reps > 0
+                    it.setType != SetType.WARMUP &&
+                        it.loadType == ExerciseLoadType.EXTERNAL_WEIGHT &&
+                        (it.weight ?: 0.0) > 0.0 &&
+                        it.reps > 0
                 }
                 val topLoadedSet = weightedSets.maxWithOrNull(
                     compareBy<com.example.domain.model.CompletedSetRecord> {
@@ -314,6 +404,7 @@ object ProgressiveOverloadAndHistoryCalculators {
                             loggedWeightConverted = convertedW,
                             reps = topLoadedSet.reps,
                             estimated1RmConverted = bestE1rm,
+                            sessionId = session.id,
                         ),
                     )
                 }
@@ -576,17 +667,40 @@ object ProgressiveOverloadAndHistoryCalculators {
         }
 
         val setsByMuscle = linkedMapOf<String, Int>()
+        val indirectByMuscle = linkedMapOf<String, Double>()
         val sessionsByMuscle = linkedMapOf<String, MutableSet<Long>>()
         val coveredMajorGroups = linkedSetOf<String>()
 
         completed.forEach { session ->
             session.exerciseSnapshots.forEach { snap ->
-                val loggedSets = snap.completedSets.size
-                if (loggedSets <= 0 || snap.isSkipped) return@forEach
+                val primaryWorkingSets = snap.completedSets.count { it.setType != SetType.WARMUP && it.setType != SetType.DROP_SET }
+                val workingSets = if (primaryWorkingSets > 0) {
+                    primaryWorkingSets
+                } else {
+                    snap.completedSets.count { it.setType != SetType.WARMUP }
+                }
+                if (workingSets <= 0 || snap.isSkipped) return@forEach
                 val key = snap.muscleGroup.trim().uppercase().ifBlank { "GENERAL" }
-                setsByMuscle[key] = (setsByMuscle[key] ?: 0) + loggedSets
+                setsByMuscle[key] = (setsByMuscle[key] ?: 0) + workingSets
                 sessionsByMuscle.getOrPut(key) { linkedSetOf() }.add(session.id)
-                resolveCanonicalMajorGroup(key)?.let { coveredMajorGroups.add(it) }
+                val primaryMajor = resolveCanonicalMajorGroup(key)
+                primaryMajor?.let { coveredMajorGroups.add(it) }
+
+                // Resolve documented 0.5x indirect credit for secondary synergist muscles via exercise catalog
+                val catalogMatch = snap.catalogExerciseId?.let { id ->
+                    ExerciseReferenceCatalog.presetExercises.firstOrNull { it.id.equals(id, ignoreCase = true) }
+                } ?: ExerciseReferenceCatalog.presetExercises.firstOrNull {
+                    it.name.equals(snap.exerciseName, ignoreCase = true)
+                }
+                if (catalogMatch != null && catalogMatch.secondarySubgroups.isNotEmpty()) {
+                    val secondaryMajors = catalogMatch.secondarySubgroups
+                        .map { it.parent.name }
+                        .distinct()
+                        .filter { it != primaryMajor && it != key }
+                    secondaryMajors.forEach { secGroup ->
+                        indirectByMuscle[secGroup] = (indirectByMuscle[secGroup] ?: 0.0) + (workingSets * 0.5)
+                    }
+                }
             }
         }
 
@@ -604,12 +718,28 @@ object ProgressiveOverloadAndHistoryCalculators {
             .map { (muscle, sets) ->
                 val sessCount = sessionsByMuscle[muscle]?.size ?: 0
                 val weeklyFreq = round((sessCount.toDouble() / divisorWeeks) * 10.0) / 10.0
+                val majorKey = resolveCanonicalMajorGroup(muscle) ?: muscle
+                val indirectCredit = round(((indirectByMuscle[muscle] ?: indirectByMuscle[majorKey] ?: 0.0) * 10.0)) / 10.0
                 MuscleDistributionItem(
                     muscleGroup = muscle,
                     totalSets = sets,
                     sessionCount = sessCount,
                     shareFraction = (sets.toFloat() / totalSets.toFloat()).coerceIn(0f, 1f),
                     weeklyFrequency = weeklyFreq,
+                    directSets = sets,
+                    indirectWeightedSets = indirectCredit,
+                    effectiveSets = round((sets + indirectCredit) * 10.0) / 10.0,
+                )
+            }
+
+        val trainedMajorKeys = trained.map { resolveCanonicalMajorGroup(it.muscleGroup) ?: it.muscleGroup }.toSet()
+        val indirectOnlyCredits = indirectByMuscle.entries
+            .filter { (group, credit) -> credit > 0.0 && group !in trainedMajorKeys && group !in setsByMuscle.keys }
+            .sortedByDescending { it.value }
+            .map { (group, credit) ->
+                IndirectMuscleCredit(
+                    muscleGroup = group,
+                    indirectWeightedSets = round(credit * 10.0) / 10.0,
                 )
             }
 
@@ -621,7 +751,44 @@ object ProgressiveOverloadAndHistoryCalculators {
             trainedMuscles = trained,
             neglectedMuscles = neglected,
             activeWeeksSpan = activeWeeks,
+            indirectOnlyCredits = indirectOnlyCredits,
         )
+    }
+
+    /**
+     * Generates a concise, grounded coaching insight answering:
+     * "What is my next opportunity to improve?"
+     */
+    fun buildNextOpportunityInsight(
+        overloadSummary: ProgressiveOverloadSummary,
+        muscleReport: MuscleProgressionReport,
+        preferredUnit: WeightUnit,
+    ): String {
+        if (overloadSummary.items.isEmpty()) {
+            return "Complete your first workout to establish baselines and unlock targeted next-step guidance."
+        }
+        val consolidate = overloadSummary.items.firstOrNull { it.status == OverloadStatus.HEAVIER_LOWER_REPS }
+        if (consolidate != null) {
+            return "${consolidate.exerciseName}: you moved up in load (${consolidate.latestSummary}) — add 1–2 reps next session to lock in overload."
+        }
+        val steadyLift = overloadSummary.items.firstOrNull { it.status == OverloadStatus.STEADY }
+        if (steadyLift != null) {
+            val step = if (preferredUnit == WeightUnit.LB) "5 LBS" else "2.5 KG"
+            return "${steadyLift.exerciseName} held steady at ${steadyLift.latestSummary} — push for +1 rep or +$step next session."
+        }
+        val neglected = muscleReport.neglectedMuscles.firstOrNull()
+        if (neglected != null && muscleReport.trainedMuscles.isNotEmpty()) {
+            return "$neglected has 0 direct working sets in this range — consider slotting it into your upcoming week."
+        }
+        val rising = overloadSummary.items.firstOrNull { it.threeSessionRisingTrend }
+        if (rising != null) {
+            return "${rising.exerciseName} is on a 3-session rising streak (${rising.latestSummary}) — keep your rep target consistent."
+        }
+        val baseline = overloadSummary.items.firstOrNull { it.status == OverloadStatus.BASELINE }
+        if (baseline != null) {
+            return "Repeat ${baseline.exerciseName} next week to compare against your ${baseline.latestSummary} baseline."
+        }
+        return "Balanced progression across your logged lifts — keep showing up and beating your previous set notes."
     }
 
     fun calculateTrainingFrequency(
@@ -660,9 +827,10 @@ object ProgressiveOverloadAndHistoryCalculators {
         completed.forEach { session ->
             val ts = session.completedAtMillis ?: session.startedAtMillis
             session.exerciseSnapshots.forEach { snap ->
-                if (snap.completedSets.isEmpty() || snap.isSkipped) return@forEach
+                val workingSets = snap.completedSets.filter { it.setType != SetType.WARMUP }
+                if (workingSets.isEmpty() || snap.isSkipped) return@forEach
 
-                val weightedSets = snap.completedSets.filter {
+                val weightedSets = workingSets.filter {
                     it.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && (it.weight ?: 0.0) > 0.0 && it.reps > 0
                 }
                 if (weightedSets.isNotEmpty()) {
@@ -685,11 +853,11 @@ object ProgressiveOverloadAndHistoryCalculators {
                             topWeightConverted = convertedW,
                             repsAtTopSet = bestSet.reps,
                             estimated1Rm = epley1Rm(convertedW, bestSet.reps),
-                            hasExplicitPrFlag = snap.completedSets.any { it.isPersonalRecord },
+                            hasExplicitPrFlag = workingSets.any { it.isPersonalRecord },
                         ),
                     )
                 } else {
-                    val bestBw = snap.completedSets.maxByOrNull { it.reps } ?: return@forEach
+                    val bestBw = workingSets.maxByOrNull { it.reps } ?: return@forEach
                     historyByExercise.getOrPut(snap.exerciseName) { mutableListOf() }.add(
                         ExerciseSessionBest(
                             sessionId = session.id,
@@ -700,7 +868,7 @@ object ProgressiveOverloadAndHistoryCalculators {
                             topWeightConverted = null,
                             repsAtTopSet = bestBw.reps,
                             estimated1Rm = null,
-                            hasExplicitPrFlag = snap.completedSets.any { it.isPersonalRecord },
+                            hasExplicitPrFlag = workingSets.any { it.isPersonalRecord },
                         ),
                     )
                 }
@@ -741,5 +909,234 @@ object ProgressiveOverloadAndHistoryCalculators {
         } else {
             String.format(Locale.US, "%.1f", rounded)
         }
+    }
+
+    /**
+     * Auto-Progression Target Engine (Double Progression + RPE-aware micro-loading):
+     * Computes today's concrete weight × rep target from the athlete's most recent completed
+     * session for [exerciseName], excluding warm-up sets and cancelled sessions.
+     */
+    fun calculateNextProgressionTarget(
+        exerciseName: String,
+        targetSets: Int,
+        targetReps: Int,
+        loadType: ExerciseLoadType,
+        preferredUnit: WeightUnit,
+        priorCompletedSessions: List<WorkoutSessionRecord>,
+        excludeSessionId: Long? = null,
+    ): NextProgressionTarget? {
+        val normalizedName = exerciseName.trim().lowercase()
+        val mostRecentWorkingSets = priorCompletedSessions
+            .asSequence()
+            .filter { it.status == SessionStatus.COMPLETED && it.id != excludeSessionId }
+            .sortedByDescending { it.completedAtMillis ?: it.startedAtMillis }
+            .flatMap { session ->
+                session.exerciseSnapshots
+                    .asSequence()
+                    .filter { it.exerciseName.trim().lowercase() == normalizedName }
+                    .map { snap ->
+                        val primaryWorking = snap.completedSets.filter { it.setType != SetType.WARMUP && it.setType != SetType.DROP_SET }
+                        val allWorking = snap.completedSets.filter { it.setType != SetType.WARMUP }
+                        primaryWorking.ifEmpty { allWorking }.ifEmpty { snap.completedSets }
+                    }
+                    .filter { it.isNotEmpty() }
+            }
+            .firstOrNull()
+            ?: return null
+
+        val safeTargetSets = targetSets.coerceAtLeast(1)
+        val safeTargetReps = targetReps.coerceAtLeast(1)
+        val rpeValues = mostRecentWorkingSets.mapNotNull { it.rpe }
+        val avgRpe = if (rpeValues.isNotEmpty()) rpeValues.average() else null
+
+        if (loadType != ExerciseLoadType.EXTERNAL_WEIGHT) {
+            val bestReps = mostRecentWorkingSets.maxOf { it.reps }
+            return if (avgRpe != null && avgRpe >= 9.5) {
+                NextProgressionTarget(
+                    suggestedWeight = null,
+                    suggestedReps = bestReps,
+                    unit = preferredUnit,
+                    badge = ProgressionActionBadge.CONSOLIDATE,
+                    targetDisplay = "BW × $bestReps",
+                    rationale = "Last session averaged RPE ${formatWeight(avgRpe)} — lock in clean reps today",
+                )
+            } else {
+                val nextReps = bestReps + 1
+                NextProgressionTarget(
+                    suggestedWeight = null,
+                    suggestedReps = nextReps,
+                    unit = preferredUnit,
+                    badge = ProgressionActionBadge.ADD_REP,
+                    targetDisplay = "BW × $nextReps",
+                    rationale = "Beat your last best ($bestReps reps) by +1 clean rep",
+                )
+            }
+        }
+
+        val weightedSets = mostRecentWorkingSets.filter { it.weight != null && it.weight > 0.0 }
+        if (weightedSets.isEmpty()) return null
+
+        val topSet = weightedSets.maxByOrNull { set ->
+            convertWeight(set.weight!!, set.weightUnit, preferredUnit) * set.reps
+        } ?: weightedSets.last()
+
+        val rawTopWeight = convertWeight(topSet.weight!!, topSet.weightUnit, preferredUnit)
+        val step = if (preferredUnit == WeightUnit.KG) {
+            if (rawTopWeight >= 40.0) 2.5 else 1.25
+        } else {
+            if (rawTopWeight >= 90.0) 5.0 else 2.5
+        }
+        val roundedCurrentWeight = roundToIncrement(rawTopWeight, if (preferredUnit == WeightUnit.KG) 0.5 else 2.5)
+        val hitAllTargetReps = weightedSets.size >= safeTargetSets && weightedSets.all { it.reps >= safeTargetReps }
+        val readyForWeightBump = (avgRpe != null && avgRpe <= 8.0 && topSet.reps >= safeTargetReps) ||
+            (hitAllTargetReps && (avgRpe == null || avgRpe <= 9.0)) ||
+            (topSet.reps >= safeTargetReps + 2 && (avgRpe == null || avgRpe <= 9.0))
+
+        return when {
+            avgRpe != null && avgRpe >= 9.5 -> {
+                NextProgressionTarget(
+                    suggestedWeight = roundedCurrentWeight,
+                    suggestedReps = topSet.reps,
+                    unit = preferredUnit,
+                    badge = ProgressionActionBadge.CONSOLIDATE,
+                    targetDisplay = "${formatWeight(roundedCurrentWeight)} ${preferredUnit.label} × ${topSet.reps}",
+                    rationale = "High effort last time (RPE ${formatWeight(avgRpe)}) — repeat load with crisp form",
+                )
+            }
+            readyForWeightBump -> {
+                val bumped = roundToIncrement(roundedCurrentWeight + step, if (preferredUnit == WeightUnit.KG) 0.25 else 2.5)
+                NextProgressionTarget(
+                    suggestedWeight = bumped,
+                    suggestedReps = safeTargetReps,
+                    unit = preferredUnit,
+                    badge = ProgressionActionBadge.ADD_WEIGHT,
+                    targetDisplay = "${formatWeight(bumped)} ${preferredUnit.label} × $safeTargetReps",
+                    rationale = "Owned ${formatWeight(roundedCurrentWeight)} ${preferredUnit.label} last time — step up +${formatWeight(step)} ${preferredUnit.label}",
+                )
+            }
+            else -> {
+                val nextReps = (topSet.reps + 1).coerceAtMost(safeTargetReps + 2)
+                NextProgressionTarget(
+                    suggestedWeight = roundedCurrentWeight,
+                    suggestedReps = nextReps,
+                    unit = preferredUnit,
+                    badge = ProgressionActionBadge.ADD_REP,
+                    targetDisplay = "${formatWeight(roundedCurrentWeight)} ${preferredUnit.label} × $nextReps",
+                    rationale = "Hold ${formatWeight(roundedCurrentWeight)} ${preferredUnit.label} and push from ${topSet.reps} → $nextReps reps",
+                )
+            }
+        }
+    }
+
+    /**
+     * Muscle Recovery & Freshness Engine (Fitbod / RP style):
+     * Evaluates all 6 major anatomical muscle groups over the last 96 hours (0..3 days ago)
+     * using completed working sets (warm-ups & cancelled sessions excluded), weighting
+     * primary muscles at 1.0× and secondary synergists at 0.5× with realistic time decay.
+     */
+    fun calculateMuscleFreshness(
+        allSessions: List<WorkoutSessionRecord>,
+        today: TrainingDate,
+    ): MuscleFreshnessReport {
+        val decayByDaysAgo = doubleArrayOf(1.0, 0.68, 0.36, 0.14)
+        val fatigueByGroup = mutableMapOf<String, Double>()
+        val rawWeightedSetsByGroup = mutableMapOf<String, Double>()
+        val minDaysAgoByGroup = mutableMapOf<String, Int>()
+        var anyRecentWork = false
+
+        allSessions
+            .asSequence()
+            .filter { it.status == SessionStatus.COMPLETED }
+            .forEach { session ->
+                val daysAgo = (0..3).firstOrNull { d -> today.minusDays(d) == session.scheduledDate }
+                    ?: return@forEach
+                val decay = decayByDaysAgo[daysAgo]
+
+                session.exerciseSnapshots.forEach { snap ->
+                    val effectiveSetUnits = snap.completedSets.sumOf { set ->
+                        when (set.setType) {
+                            SetType.WARMUP -> 0.0
+                            SetType.DROP_SET -> 0.5
+                            SetType.WORKING, SetType.TOP_SET -> 1.0
+                        }
+                    }
+                    if (effectiveSetUnits <= 0.0) return@forEach
+                    anyRecentWork = true
+
+                    val primaryMajor = resolveCanonicalMajorGroup(snap.muscleGroup)
+                    if (primaryMajor != null) {
+                        fatigueByGroup[primaryMajor] = (fatigueByGroup[primaryMajor] ?: 0.0) + effectiveSetUnits * decay
+                        rawWeightedSetsByGroup[primaryMajor] = (rawWeightedSetsByGroup[primaryMajor] ?: 0.0) + effectiveSetUnits
+                        val prevMin = minDaysAgoByGroup[primaryMajor]
+                        if (prevMin == null || daysAgo < prevMin) minDaysAgoByGroup[primaryMajor] = daysAgo
+                    }
+
+                    val catalogMatch = snap.catalogExerciseId?.let { ExerciseReferenceCatalog.findPresetById(it) }
+                        ?: ExerciseReferenceCatalog.findPresetByName(snap.exerciseName)
+                    val secondaryMajors = catalogMatch?.secondarySubgroups
+                        .orEmpty()
+                        .map { it.parent.name }
+                        .filter { it != primaryMajor }
+                        .distinct()
+                    secondaryMajors.forEach { sec ->
+                        val credit = effectiveSetUnits * 0.5
+                        fatigueByGroup[sec] = (fatigueByGroup[sec] ?: 0.0) + credit * decay
+                        rawWeightedSetsByGroup[sec] = (rawWeightedSetsByGroup[sec] ?: 0.0) + credit
+                        val prevMin = minDaysAgoByGroup[sec]
+                        if (prevMin == null || daysAgo < prevMin) minDaysAgoByGroup[sec] = daysAgo
+                    }
+                }
+            }
+
+        val items = PresetMuscleGroup.entries.map { group ->
+            val name = group.name
+            val fatigue = fatigueByGroup[name] ?: 0.0
+            val freshness = (100.0 - fatigue * 8.0).toInt().coerceIn(10, 100)
+            val status = when {
+                freshness >= 85 -> MuscleRecoveryStatus.FRESH
+                freshness >= 55 -> MuscleRecoveryStatus.RECOVERING
+                else -> MuscleRecoveryStatus.FATIGUED
+            }
+            val lastLabel = when (minDaysAgoByGroup[name]) {
+                0 -> "TODAY"
+                1 -> "YESTERDAY"
+                2 -> "2D AGO"
+                3 -> "3D AGO"
+                else -> "FRESH"
+            }
+            MuscleFreshnessItem(
+                muscleGroup = name,
+                freshnessPercent = freshness,
+                status = status,
+                lastTrainedLabel = lastLabel,
+                recentWeightedSets = round((rawWeightedSetsByGroup[name] ?: 0.0) * 10.0) / 10.0,
+            )
+        }
+
+        val freshest = items.filter { it.freshnessPercent >= 85 }.map { it.muscleGroup }
+        val fatigued = items.filter { it.freshnessPercent < 60 }.sortedBy { it.freshnessPercent }.map { it.muscleGroup }
+
+        val summary = when {
+            !anyRecentWork -> "All 6 muscle groups are 100% fresh and ready for hard training."
+            fatigued.isNotEmpty() && freshest.isNotEmpty() ->
+                "Ready today: ${freshest.take(3).joinToString(", ")} · Still recovering: ${fatigued.take(2).joinToString(", ")}"
+            fatigued.isNotEmpty() ->
+                "Heavy recent work on ${fatigued.take(3).joinToString(", ")} — ideal window for active recovery or lighter work."
+            else ->
+                "Recovery looks strong across the board — all major muscle groups are ready to train."
+        }
+
+        return MuscleFreshnessReport(
+            items = items,
+            freshestMuscles = freshest,
+            fatiguedMuscles = fatigued,
+            coachingSummary = summary,
+            hasRecentTraining = anyRecentWork,
+        )
+    }
+
+    private fun roundToIncrement(value: Double, increment: Double): Double {
+        if (increment <= 0.0) return value
+        return round(value / increment) * increment
     }
 }

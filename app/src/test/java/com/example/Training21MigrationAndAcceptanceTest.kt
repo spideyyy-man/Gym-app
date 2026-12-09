@@ -265,9 +265,9 @@ class Training21MigrationAndAcceptanceTest {
             sqlite.close()
         }
 
-        // 2. Open Room v6 on that exact file — Room executes MIGRATION_4_5 + MIGRATION_5_6 & validates full schema!
+        // 2. Open Room v7 on that exact file — Room executes MIGRATION_4_5 + MIGRATION_5_6 + MIGRATION_6_7 & validates full schema!
         val migratedDb = Room.databaseBuilder(context, TrainingDatabase::class.java, dbName)
-            .addMigrations(TrainingDatabase.MIGRATION_4_5, TrainingDatabase.MIGRATION_5_6)
+            .addMigrations(TrainingDatabase.MIGRATION_4_5, TrainingDatabase.MIGRATION_5_6, TrainingDatabase.MIGRATION_6_7)
             .allowMainThreadQueries()
             .build()
         try {
@@ -514,9 +514,9 @@ class Training21MigrationAndAcceptanceTest {
             assertTrue(benchLb.latestSummary.contains("LBS"))
             assertEquals(OverloadStatus.PROGRESSED, benchLb.status)
 
-            // Verify v5 backup export/import round-trips weeklyOverrides cleanly
+            // Verify v6 backup export/import round-trips weeklyOverrides cleanly
             val backupJson = repo.exportLocalBackupJson()
-            assertTrue(backupJson.contains("\"schemaVersion\": 5"))
+            assertTrue(backupJson.contains("\"schemaVersion\": 6"))
             assertTrue(backupJson.contains("weeklyOverrides"))
         } finally {
             db.close()

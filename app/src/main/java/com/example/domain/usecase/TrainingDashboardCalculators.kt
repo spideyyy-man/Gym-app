@@ -219,30 +219,47 @@ object TrainingDashboardCalculators {
         return null
     }
 
+    /**
+     * Returns all missed training days earlier in the current ISO week (Mon..yesterday)
+     * that have exercises and have NOT yet been completed either on their scheduled date
+     * or via catch-up/rotation later in the same week.
+     */
+    fun findMissedWorkoutsInCurrentWeek(
+        today: TrainingDate,
+        plan: WorkoutPlan?,
+        sessions: List<WorkoutSessionRecord>,
+        weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
+    ): List<Pair<WorkoutDayPlan, TrainingDate>> {
+        if (plan == null) return emptyList()
+        val weekStart = today.startOfIsoWeek()
+        val completedThisWeek = sessions.filter {
+            it.status == SessionStatus.COMPLETED && it.scheduledDate >= weekStart && it.scheduledDate <= today
+        }
+        val completedDates = completedThisWeek.map { it.scheduledDate }.toSet()
+        val completedDayIdsThisWeek = completedThisWeek.mapNotNull { it.sourceWorkoutDayId }.toSet()
+
+        val missed = mutableListOf<Pair<WorkoutDayPlan, TrainingDate>>()
+        var cursor = today.minusDays(1)
+        while (cursor >= weekStart) {
+            if (cursor >= plan.createdDate) {
+                val planned = resolveEffectiveDay(plan, cursor, weeklyOverrides)
+                val alreadyCaughtUp = planned != null && (cursor in completedDates || planned.id in completedDayIdsThisWeek)
+                if (planned != null && !planned.isRestDay && planned.exercises.isNotEmpty() && !alreadyCaughtUp) {
+                    missed.add(planned to cursor)
+                }
+            }
+            cursor = cursor.minusDays(1)
+        }
+        return missed
+    }
+
     private fun findMostRecentMissedDayInWeek(
         today: TrainingDate,
         plan: WorkoutPlan,
         sessions: List<WorkoutSessionRecord>,
         weeklyOverrides: List<WeeklyDayOverride> = emptyList(),
-    ): Pair<WorkoutDayPlan, TrainingDate>? {
-        val completedDates = sessions
-            .filter { it.status == SessionStatus.COMPLETED }
-            .map { it.scheduledDate }
-            .toSet()
-
-        val weekStart = today.startOfIsoWeek()
-        var cursor = today.minusDays(1)
-        while (cursor >= weekStart) {
-            if (cursor >= plan.createdDate) {
-                val planned = resolveEffectiveDay(plan, cursor, weeklyOverrides)
-                if (planned != null && !planned.isRestDay && planned.exercises.isNotEmpty() && cursor !in completedDates) {
-                    return planned to cursor
-                }
-            }
-            cursor = cursor.minusDays(1)
-        }
-        return null
-    }
+    ): Pair<WorkoutDayPlan, TrainingDate>? =
+        findMissedWorkoutsInCurrentWeek(today, plan, sessions, weeklyOverrides).firstOrNull()
 
     /**
      * Builds the 7-day Monday..Sunday training timeline around [weekAnchorDate].

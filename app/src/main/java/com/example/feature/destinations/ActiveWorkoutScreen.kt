@@ -105,6 +105,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -126,9 +127,13 @@ import com.example.data.local.SetType
 import com.example.data.local.WeightUnit
 import com.example.data.repository.TrainingRepository
 import com.example.domain.model.CompletedSetRecord
+import com.example.domain.model.DropSetStageInput
 import com.example.domain.model.ExerciseDefinition
 import com.example.domain.model.ExerciseReferenceCatalog
 import com.example.domain.model.SessionExerciseSnapshot
+import com.example.domain.model.SessionPlanSyncPreview
+import com.example.domain.usecase.NextProgressionTarget
+import com.example.domain.usecase.ProgressiveOverloadAndHistoryCalculators
 import com.example.feature.home.components.formatDurationCompact
 import com.example.feature.home.components.formatElapsedClock
 import com.example.ui.theme.TrainingMonoStyles
@@ -171,6 +176,7 @@ fun ActiveWorkoutScreen(
     var finishButtonState by remember { mutableStateOf(ActionButtonState.IDLE) }
     var restSecondsRemaining by remember { mutableIntStateOf(0) }
     var restSecondsTotal by remember { mutableIntStateOf(90) }
+    var restPaused by remember { mutableStateOf(false) }
     var restAlertSoundEnabled by rememberSaveable { mutableStateOf(true) }
     var restCompleteFlash by remember { mutableStateOf(false) }
     var replacingSnapshot by remember { mutableStateOf<SessionExerciseSnapshot?>(null) }
@@ -179,6 +185,15 @@ fun ActiveWorkoutScreen(
     var completionSummary by remember { mutableStateOf<WorkoutCompletionSummary?>(null) }
     var lastScrolledExerciseIndex by remember { mutableIntStateOf(-1) }
     var elapsedSessionSeconds by remember(sessionId) { mutableLongStateOf(0L) }
+    var resumedBannerDismissed by remember(sessionId) { mutableStateOf(false) }
+    var resumedInitialSetsCount by remember(sessionId) { mutableIntStateOf(-1) }
+
+    LaunchedEffect(session?.id, session?.totalCompletedSets) {
+        val loaded = session ?: return@LaunchedEffect
+        if (resumedInitialSetsCount == -1) {
+            resumedInitialSetsCount = loaded.totalCompletedSets
+        }
+    }
 
     // Keep screen awake during an active gym session so it never locks mid-set
     DisposableEffect(context) {
@@ -194,7 +209,7 @@ fun ActiveWorkoutScreen(
     LaunchedEffect(sessionStartedAtMillis) {
         val startedAt = sessionStartedAtMillis ?: return@LaunchedEffect
         while (true) {
-            elapsedSessionSeconds = ((System.currentTimeMillis() - startedAt) / 1_000L).coerceAtLeast(0L)
+            elapsedSessionSeconds = ((repository.currentTimeMillis() - startedAt) / 1_000L).coerceAtLeast(0L)
             delay(1_000L)
         }
     }
@@ -215,8 +230,8 @@ fun ActiveWorkoutScreen(
         lastScrolledExerciseIndex = targetIndex
     }
 
-    LaunchedEffect(restSecondsRemaining > 0) {
-        while (restSecondsRemaining > 0) {
+    LaunchedEffect(restSecondsRemaining > 0, restPaused) {
+        while (restSecondsRemaining > 0 && !restPaused) {
             delay(1_000L)
             val next = (restSecondsRemaining - 1).coerceAtLeast(0)
             restSecondsRemaining = next
@@ -239,13 +254,14 @@ fun ActiveWorkoutScreen(
         ExerciseReferenceCatalog.presetExercises + rawData?.customExercises.orEmpty()
     }
 
-    // Compute previous benchmark (last logged weight/reps + all-time best e1RM/reps for automatic PR detection)
-    val previousBenchmarkByName = remember(rawData?.allSessions, sessionId) {
+    // Compute previous benchmark (full set-by-set previous session + all-time best e1RM/reps for automatic PR detection)
+    val previousBenchmarkByName = remember(rawData?.allSessions, sessionId, preferredUnit) {
         val priorCompleted = rawData?.allSessions.orEmpty()
             .filter { it.id != sessionId && it.status == SessionStatus.COMPLETED }
             .sortedByDescending { it.completedAtMillis ?: it.startedAtMillis }
 
         val lastSetByName = mutableMapOf<String, CompletedSetRecord>()
+        val lastSetsListByName = mutableMapOf<String, List<CompletedSetRecord>>()
         val lastSetCountByName = mutableMapOf<String, Int>()
         val bestE1rmKgByName = mutableMapOf<String, Double>()
         val bestBodyweightRepsByName = mutableMapOf<String, Int>()
@@ -259,6 +275,7 @@ fun ActiveWorkoutScreen(
                     if (key !in lastSetByName) {
                         val topSet = candidateSets.maxByOrNull { (it.weight ?: 0.0) * it.reps } ?: candidateSets.last()
                         lastSetByName[key] = topSet
+                        lastSetsListByName[key] = candidateSets
                         lastSetCountByName[key] = snap.completedSets.size
                     }
                     candidateSets.forEach { set ->
@@ -277,20 +294,31 @@ fun ActiveWorkoutScreen(
         }
 
         lastSetByName.mapValues { (key, topSet) ->
+            fun formatSetInPreferredUnit(set: CompletedSetRecord): String {
+                return if (set.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && set.weight != null) {
+                    val kg = if (set.weightUnit == WeightUnit.LB) set.weight * 0.45359237 else set.weight
+                    val displayW = if (preferredUnit == WeightUnit.LB) ((kg * 2.20462262) * 2.0).roundToInt() / 2.0 else (kg * 2.0).roundToInt() / 2.0
+                    "${formatWeightTrimmed(displayW)} ${preferredUnit.label} × ${set.reps}"
+                } else {
+                    "BW × ${set.reps}"
+                }
+            }
             val label = if (topSet.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && topSet.weight != null) {
-                "LAST: ${formatWeightTrimmed(topSet.weight)} ${topSet.weightUnit.label} × ${topSet.reps}"
+                "LAST: ${formatSetInPreferredUnit(topSet)}"
             } else {
                 "LAST: ${topSet.reps} REPS (${lastSetCountByName[key] ?: 1} SETS)"
             }
             val lastWeightKg = topSet.weight?.let { raw ->
                 if (topSet.weightUnit == WeightUnit.LB) raw * 0.45359237 else raw
             }
+            val setLines = lastSetsListByName[key].orEmpty().take(5).map { formatSetInPreferredUnit(it) }
             PreviousExerciseBenchmark(
                 label = label,
                 lastWeightKg = lastWeightKg,
                 lastReps = topSet.reps,
                 bestE1rmKg = bestE1rmKgByName[key],
                 bestBodyweightReps = bestBodyweightRepsByName[key],
+                previousSessionSetLines = setLines,
             )
         }
     }
@@ -338,10 +366,19 @@ fun ActiveWorkoutScreen(
     }
 
     replacingSnapshot?.let { snap ->
+        val matchedCatalog = remember(snap.catalogExerciseId, snap.exerciseName) {
+            snap.catalogExerciseId?.let { ExerciseReferenceCatalog.findPresetById(it) }
+                ?: ExerciseReferenceCatalog.findPresetByName(snap.exerciseName)
+        }
         MidWorkoutExercisePickerDialog(
-            title = "REPLACE ${snap.exerciseName.uppercase()}",
-            subtitle = "Applies to this live session only — your saved plan stays unchanged.",
+            title = "SWAP ${snap.exerciseName.uppercase()}",
+            subtitle = "Same-muscle alternatives shown first. You can also save changes back to your plan when you finish.",
             exercises = allCatalogExercises,
+            customMuscleGroups = rawData?.customMuscleGroups.orEmpty(),
+            preferredMuscleGroup = snap.muscleGroup,
+            preferredAlternativeIds = matchedCatalog?.alternativeIds.orEmpty(),
+            excludeExerciseName = snap.exerciseName,
+            allowMultiSelect = false,
             onDismiss = { replacingSnapshot = null },
             onSelect = { picked ->
                 replacingSnapshot = null
@@ -352,7 +389,7 @@ fun ActiveWorkoutScreen(
                         newMuscleGroup = picked.primaryGroup,
                         loadType = picked.loadType,
                         defaultWeight = picked.defaultWeightKg,
-                        weightUnit = WeightUnit.KG,
+                        weightUnit = preferredUnit,
                         restSeconds = picked.defaultRestSeconds,
                         catalogExerciseId = picked.id,
                     )
@@ -362,26 +399,39 @@ fun ActiveWorkoutScreen(
     }
 
     if (showAddMidWorkoutDialog) {
+        val currentMuscle = session?.exerciseSnapshots
+            ?.getOrNull(session?.currentExerciseIndex ?: 0)
+            ?.muscleGroup
+        val firstNewIndex = session?.exerciseSnapshots?.size ?: 0
         MidWorkoutExercisePickerDialog(
             title = "ADD EXERCISE TO SESSION",
-            subtitle = "Adds an extra exercise to this session only.",
+            subtitle = "Filter by muscle, preview form, and tap one or more lifts to jump straight in.",
             exercises = allCatalogExercises,
+            customMuscleGroups = rawData?.customMuscleGroups.orEmpty(),
+            preferredMuscleGroup = currentMuscle,
+            allowMultiSelect = true,
             onDismiss = { showAddMidWorkoutDialog = false },
-            onSelect = { picked ->
+            onSelectMultiple = { pickedList ->
                 showAddMidWorkoutDialog = false
-                scope.launch {
-                    repository.addExerciseToActiveSession(
-                        sessionId = sessionId,
-                        name = picked.name,
-                        muscleGroup = picked.primaryGroup,
-                        targetSets = picked.defaultSets,
-                        targetReps = picked.defaultReps,
-                        loadType = picked.loadType,
-                        defaultWeight = picked.defaultWeightKg,
-                        weightUnit = WeightUnit.KG,
-                        restSeconds = picked.defaultRestSeconds,
-                        catalogExerciseId = picked.id,
-                    )
+                if (pickedList.isNotEmpty()) {
+                    scope.launch {
+                        pickedList.forEach { picked ->
+                            repository.addExerciseToActiveSession(
+                                sessionId = sessionId,
+                                name = picked.name,
+                                muscleGroup = picked.primaryGroup,
+                                targetSets = picked.defaultSets,
+                                targetReps = picked.defaultReps,
+                                loadType = picked.loadType,
+                                defaultWeight = picked.defaultWeightKg,
+                                weightUnit = preferredUnit,
+                                restSeconds = picked.defaultRestSeconds,
+                                catalogExerciseId = picked.id.takeUnless { it.startsWith("custom_live_") },
+                            )
+                        }
+                        // Immediately focus and expand the newly added exercise so the user can start logging right away
+                        repository.updateCurrentExerciseIndex(sessionId, firstNewIndex)
+                    }
                 }
             },
         )
@@ -410,9 +460,20 @@ fun ActiveWorkoutScreen(
         )
     }
 
+    var planSyncedForSummary by remember(completionSummary?.syncPreview?.sessionId) { mutableStateOf(false) }
     completionSummary?.let { summary ->
         WorkoutCompletionSummaryDialog(
             summary = summary,
+            planSynced = planSyncedForSummary,
+            onSyncToPlan = {
+                val preview = summary.syncPreview ?: return@WorkoutCompletionSummaryDialog
+                scope.launch {
+                    val updated = repository.syncCompletedSessionToPlan(preview.sessionId)
+                    if (updated) {
+                        planSyncedForSummary = true
+                    }
+                }
+            },
             onDone = {
                 completionSummary = null
                 onSessionCompleted()
@@ -443,16 +504,47 @@ fun ActiveWorkoutScreen(
                 scope.launch {
                     repository.completeSession(snapshotForSummary.id)
                     val refreshed = repository.observeSessionRecord(snapshotForSummary.id).first()
+                    val syncPreview = repository.detectSessionPlanDivergence(snapshotForSummary.id)
                     withContext(Dispatchers.Main) {
                         finishButtonState = ActionButtonState.SUCCESS
                         val finalRecord = refreshed ?: snapshotForSummary
+                        val totalReps = finalRecord.exerciseSnapshots.sumOf { ex ->
+                            ex.completedSets.sumOf { it.reps }
+                        }
+                        var improvedCount = 0
+                        var comparableCount = 0
+                        finalRecord.exerciseSnapshots.forEach { ex ->
+                            val bench = previousBenchmarkByName[ex.exerciseName.trim().lowercase()] ?: return@forEach
+                            val workingSets = ex.completedSets.filter { it.setType != SetType.WARMUP }
+                            if (workingSets.isEmpty()) return@forEach
+                            comparableCount++
+                            val todayBestE1rm = workingSets.maxOfOrNull { s ->
+                                if (s.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && s.weight != null && s.weight > 0.0) {
+                                    val kg = if (s.weightUnit == WeightUnit.LB) s.weight * 0.45359237 else s.weight
+                                    kg * (1.0 + s.reps / 30.0)
+                                } else {
+                                    s.reps.toDouble()
+                                }
+                            } ?: 0.0
+                            val prevE1rm = bench.lastWeightKg?.let { it * (1.0 + bench.lastReps / 30.0) }
+                                ?: bench.lastReps.toDouble()
+                            if (todayBestE1rm > prevE1rm + 0.1) improvedCount++
+                        }
+                        val comparisonLine = when {
+                            comparableCount == 0 -> "Baseline recorded — next session will unlock side-by-side overload tracking."
+                            improvedCount > 0 -> "$improvedCount of $comparableCount comparable exercise${if (comparableCount == 1) "" else "s"} beat your previous session."
+                            else -> "Matched baseline across $comparableCount comparable exercise${if (comparableCount == 1) "" else "s"}."
+                        }
                         completionSummary = WorkoutCompletionSummary(
                             title = finalRecord.title,
                             completedExercises = finalRecord.completedExercisesCount,
                             totalExercises = finalRecord.totalPlannedExercises,
                             totalSets = finalRecord.totalCompletedSets,
+                            totalReps = totalReps,
                             personalRecords = finalRecord.personalRecordCount,
                             reliableDurationSeconds = finalRecord.durationSeconds,
+                            previousComparisonLine = comparisonLine,
+                            syncPreview = syncPreview,
                         )
                     }
                 }
@@ -698,6 +790,44 @@ fun ActiveWorkoutScreen(
                     bottom = if (restSecondsRemaining > 0) 116.dp else 40.dp,
                 ),
             ) {
+                if (resumedInitialSetsCount > 0 && !resumedBannerDismissed) {
+                    item(key = "active_session_resumed_banner") {
+                        Surface(
+                            color = colors.accentSubtle,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 8.dp)
+                                .testTag("active_session_resumed_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "SESSION RESTORED",
+                                        style = TrainingMonoStyles.microCaption,
+                                        color = colors.accent,
+                                    )
+                                    Text(
+                                        text = "$resumedInitialSetsCount logged set${if (resumedInitialSetsCount == 1) "" else "s"} preserved from your interrupted workout.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.primaryText,
+                                    )
+                                }
+                                TextButton(onClick = { resumedBannerDismissed = true }) {
+                                    Text("DISMISS", style = TrainingMonoStyles.microCaption, color = colors.accent)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (currentSession.exerciseSnapshots.isEmpty()) {
                     item(key = "empty_workout_prompt") {
                         Surface(
@@ -736,6 +866,25 @@ fun ActiveWorkoutScreen(
                         .withIndex()
                         .firstOrNull { it.index > index && !it.value.isSkipped }
                         ?.index
+                    val progressionTarget = remember(
+                        exercise.exerciseName,
+                        exercise.targetSets,
+                        exercise.targetReps,
+                        exercise.loadType,
+                        preferredUnit,
+                        rawData?.allSessions,
+                        currentSession.id,
+                    ) {
+                        ProgressiveOverloadAndHistoryCalculators.calculateNextProgressionTarget(
+                            exerciseName = exercise.exerciseName,
+                            targetSets = exercise.targetSets,
+                            targetReps = exercise.targetReps,
+                            loadType = exercise.loadType,
+                            preferredUnit = preferredUnit,
+                            priorCompletedSessions = rawData?.allSessions.orEmpty(),
+                            excludeSessionId = currentSession.id,
+                        )
+                    }
                     ActiveExerciseLadderRow(
                         index = index,
                         exercise = exercise,
@@ -743,6 +892,7 @@ fun ActiveWorkoutScreen(
                         hasNextExercise = nextAvailableIndex != null,
                         preferredUnit = preferredUnit,
                         previousBenchmark = previousBenchmarkByName[exercise.exerciseName.trim().lowercase()],
+                        progressionTarget = progressionTarget,
                         onSelectExercise = {
                             scope.launch {
                                 repository.updateCurrentExerciseIndex(currentSession.id, index)
@@ -755,11 +905,42 @@ fun ActiveWorkoutScreen(
                                 }
                             }
                         },
-                        onLogSetInstant = { reps, weight, unit, markPr, setType, rpe ->
+                        onLogSetInstant = { reps, weight, unit, markPr, setType, rpe, drops ->
                             // Instantaneous zero-delay Room persistence + auto-seed non-blocking rest timer
                             restCompleteFlash = false
+                            restPaused = false
                             restSecondsTotal = exercise.restSeconds.coerceIn(30, 300)
                             restSecondsRemaining = restSecondsTotal
+                            scope.launch {
+                                if (drops.isNotEmpty()) {
+                                    repository.logSetWithDrops(
+                                        sessionId = currentSession.id,
+                                        sessionExerciseId = exercise.id,
+                                        primaryReps = reps,
+                                        primaryWeight = weight,
+                                        weightUnit = unit,
+                                        loadType = exercise.loadType,
+                                        markAsPr = markPr,
+                                        primarySetType = setType,
+                                        rpe = rpe,
+                                        drops = drops,
+                                    )
+                                } else {
+                                    repository.logSet(
+                                        sessionId = currentSession.id,
+                                        sessionExerciseId = exercise.id,
+                                        reps = reps,
+                                        weight = weight,
+                                        weightUnit = unit,
+                                        loadType = exercise.loadType,
+                                        markAsPr = markPr,
+                                        setType = setType,
+                                        rpe = rpe,
+                                    )
+                                }
+                            }
+                        },
+                        onAttachDropInstant = { parentSetNumber, reps, weight, unit ->
                             scope.launch {
                                 repository.logSet(
                                     sessionId = currentSession.id,
@@ -768,9 +949,10 @@ fun ActiveWorkoutScreen(
                                     weight = weight,
                                     weightUnit = unit,
                                     loadType = exercise.loadType,
-                                    markAsPr = markPr,
-                                    setType = setType,
-                                    rpe = rpe,
+                                    markAsPr = false,
+                                    setType = SetType.DROP_SET,
+                                    rpe = null,
+                                    parentSetNumber = parentSetNumber,
                                 )
                             }
                         },
@@ -928,8 +1110,13 @@ fun ActiveWorkoutScreen(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
+                        RestQuickPill(
+                            label = if (restPaused) "RESUME" else "PAUSE",
+                            onClick = { restPaused = !restPaused },
+                            modifier = Modifier.testTag("rest_timer_pause_resume"),
+                        )
                         RestQuickPill(
                             label = "-15S",
                             onClick = {
@@ -945,7 +1132,10 @@ fun ActiveWorkoutScreen(
                         )
                         RestQuickPill(
                             label = "SKIP",
-                            onClick = { restSecondsRemaining = 0 },
+                            onClick = {
+                                restPaused = false
+                                restSecondsRemaining = 0
+                            },
                         )
                     }
                 }
@@ -958,6 +1148,7 @@ fun ActiveWorkoutScreen(
 private fun RestQuickPill(
     label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = TrainingTheme.colors
     val reducedMotion = TrainingTheme.reducedMotion
@@ -972,7 +1163,7 @@ private fun RestQuickPill(
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
+        modifier = modifier
             .defaultMinSize(minWidth = 52.dp, minHeight = 44.dp)
             .pressableScale(interactionSource, pressedScale = 0.88f, pressDepthDp = 1.dp)
             .clip(RoundedCornerShape(50))
@@ -1002,6 +1193,7 @@ private data class PreviousExerciseBenchmark(
     val lastReps: Int,
     val bestE1rmKg: Double?,
     val bestBodyweightReps: Int?,
+    val previousSessionSetLines: List<String> = emptyList(),
 )
 
 @Composable
@@ -1012,6 +1204,7 @@ private fun ActiveExerciseLadderRow(
     hasNextExercise: Boolean,
     preferredUnit: WeightUnit,
     previousBenchmark: PreviousExerciseBenchmark?,
+    progressionTarget: NextProgressionTarget? = null,
     onSelectExercise: () -> Unit,
     onMoveNextExercise: () -> Unit,
     onLogSetInstant: (
@@ -1021,6 +1214,13 @@ private fun ActiveExerciseLadderRow(
         markPr: Boolean,
         setType: SetType,
         rpe: Double?,
+        drops: List<DropSetStageInput>,
+    ) -> Unit,
+    onAttachDropInstant: (
+        parentSetNumber: Int,
+        reps: Int,
+        weight: Double?,
+        unit: WeightUnit,
     ) -> Unit,
     onEditSet: (CompletedSetRecord) -> Unit,
     onDeleteSet: (Long) -> Unit,
@@ -1029,7 +1229,7 @@ private fun ActiveExerciseLadderRow(
 ) {
     val colors = TrainingTheme.colors
     val isExternal = exercise.loadType == ExerciseLoadType.EXTERNAL_WEIGHT
-    val isTargetMet = exercise.completedSets.size >= exercise.targetSets
+    val isTargetMet = exercise.primarySetCount >= exercise.targetSets
 
     // Honor the athlete's preferred unit AND pre-fill from their real last logged workout when available!
     var selectedUnit by remember(exercise.id, exercise.exerciseName, preferredUnit) { mutableStateOf(preferredUnit) }
@@ -1053,6 +1253,10 @@ private fun ActiveExerciseLadderRow(
     var selectedSetType by remember(exercise.id) { mutableStateOf(SetType.WORKING) }
     var selectedRpe by remember(exercise.id) { mutableStateOf<Double?>(null) }
     var showPlateCalculator by remember(exercise.id) { mutableStateOf(false) }
+    var dropStages by remember(exercise.id) { mutableStateOf<List<DropStageDraft>>(emptyList()) }
+    var quickAttachDropOpen by remember(exercise.id) { mutableStateOf(false) }
+    var quickAttachDropWeight by remember(exercise.id) { mutableStateOf("") }
+    var quickAttachDropReps by remember(exercise.id) { mutableStateOf("4") }
 
     // Automatic PR detection: compare entered weight/reps against prior sessions + earlier sets in this session
     val autoDetectedPr = remember(weightInput, repsInput, selectedUnit, selectedSetType, previousBenchmark, exercise.completedSets) {
@@ -1159,12 +1363,22 @@ private fun ActiveExerciseLadderRow(
                                 color = colors.recoveryGreen,
                                 modifier = Modifier.testTag("previous_perf_badge_$index"),
                             )
+                            if (isCurrent && previousBenchmark.previousSessionSetLines.size > 1) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "PREVIOUS SESSION: ${previousBenchmark.previousSessionSetLines.joinToString("  ·  ")}",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.secondaryText,
+                                    modifier = Modifier.testTag("previous_session_sets_$index"),
+                                )
+                            }
                         }
                         if (!isCurrent && !exercise.isSkipped) {
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = if (exercise.completedSets.isNotEmpty()) {
-                                    "${exercise.completedSets.size} sets logged · Tap to open"
+                                    val dropSuffix = if (exercise.dropSetCount > 0) " · ${exercise.dropSetCount} drop${if (exercise.dropSetCount == 1) "" else "s"}" else ""
+                                    "${exercise.primarySetCount} sets logged$dropSuffix · Tap to open"
                                 } else {
                                     "Tap to focus & log sets"
                                 },
@@ -1178,7 +1392,7 @@ private fun ActiveExerciseLadderRow(
                 Spacer(modifier = Modifier.width(8.dp))
 
                 EditorialStatusTag(
-                    label = if (exercise.isSkipped) "SKIPPED" else "${exercise.completedSets.size}/${exercise.targetSets}",
+                    label = if (exercise.isSkipped) "SKIPPED" else "${exercise.primarySetCount}/${exercise.targetSets}",
                     containerColor = when {
                         exercise.isSkipped -> colors.elevatedSurface
                         isTargetMet -> colors.accent
@@ -1404,7 +1618,91 @@ private fun ActiveExerciseLadderRow(
                 }
             }
 
-            // Tabular completed set ledger with inline Edit & Delete
+            // Alpha Progression / RP style Auto-Progression Target Banner directly above set logging inputs
+            if (!exercise.isSkipped && progressionTarget != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val isTargetApplied = remember(weightInput, repsInput, selectedUnit, progressionTarget, isExternal) {
+                    val repsMatch = repsInput.toIntOrNull() == progressionTarget.suggestedReps
+                    val weightMatch = !isExternal || (
+                        selectedUnit == progressionTarget.unit &&
+                            progressionTarget.suggestedWeight != null &&
+                            weightInput.toDoubleOrNull()?.let { kotlin.math.abs(it - progressionTarget.suggestedWeight) < 0.05 } == true
+                        )
+                    repsMatch && weightMatch
+                }
+                Surface(
+                    color = if (isTargetApplied) colors.recoveryGreen.copy(alpha = 0.14f) else colors.accentSubtle,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isTargetApplied) colors.recoveryGreen.copy(alpha = 0.55f) else colors.accent.copy(alpha = 0.55f),
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {}
+                        .testTag("progression_target_banner_$index"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "TODAY'S TARGET · ${progressionTarget.badge.label}",
+                                style = TrainingMonoStyles.microCaption,
+                                color = if (isTargetApplied) colors.recoveryGreen else colors.accent,
+                            )
+                            Text(
+                                text = progressionTarget.targetDisplay,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.primaryText,
+                            )
+                            Text(
+                                text = progressionTarget.rationale,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            color = if (isTargetApplied) colors.recoveryGreen else colors.accent,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 72.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectedUnit = progressionTarget.unit
+                                    repsInput = progressionTarget.suggestedReps.toString()
+                                    if (isExternal && progressionTarget.suggestedWeight != null) {
+                                        weightInput = formatWeightTrimmed(progressionTarget.suggestedWeight)
+                                    }
+                                }
+                                .testTag("apply_progression_target_$index"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = if (isTargetApplied) "APPLIED ✓" else "APPLY",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.onAccent,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Tabular completed set ledger with grouped Drop Set connectors + inline Edit & Delete
             if (exercise.completedSets.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Column(
@@ -1413,10 +1711,15 @@ private fun ActiveExerciseLadderRow(
                         .clip(RoundedCornerShape(12.dp))
                         .background(colors.secondarySurface)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     exercise.completedSets.forEach { set ->
+                        val isDropRow = set.setType == SetType.DROP_SET
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = if (isDropRow) 16.dp else 0.dp)
+                                .testTag("logged_set_row_${set.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -1429,23 +1732,39 @@ private fun ActiveExerciseLadderRow(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = "Set ${set.setNumber} completed",
-                                    tint = colors.recoveryGreen,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "S${set.setNumber}",
-                                    style = TrainingMonoStyles.telemetrySmall,
-                                    color = colors.accent,
-                                    modifier = Modifier.width(28.dp),
-                                )
+                                if (isDropRow) {
+                                    Text(
+                                        text = "↳",
+                                        style = TrainingMonoStyles.telemetrySmall,
+                                        color = colors.warning,
+                                        modifier = Modifier.width(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "D${set.setNumber}",
+                                        style = TrainingMonoStyles.telemetrySmall,
+                                        color = colors.warning,
+                                        modifier = Modifier.width(28.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Set ${set.setNumber} completed",
+                                        tint = colors.recoveryGreen,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "S${set.setNumber}",
+                                        style = TrainingMonoStyles.telemetrySmall,
+                                        color = colors.accent,
+                                        modifier = Modifier.width(28.dp),
+                                    )
+                                }
                                 Text(
                                     text = "$weightText × ${set.reps}",
-                                    style = TrainingMonoStyles.telemetryLarge,
-                                    color = colors.primaryText,
+                                    style = if (isDropRow) TrainingMonoStyles.telemetrySmall else TrainingMonoStyles.telemetryLarge,
+                                    color = if (isDropRow) colors.secondaryText else colors.primaryText,
                                 )
                                 if (set.setType != SetType.WORKING) {
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -1492,6 +1811,74 @@ private fun ActiveExerciseLadderRow(
                                     onClick = { onDeleteSet(set.id) },
                                     modifier = Modifier.testTag("delete_logged_set_${set.id}"),
                                 )
+                            }
+                        }
+                    }
+
+                    // 1-tap attach drop directly onto the latest set (e.g., logged 12 kg × 8, dropped to 10 kg × 4)
+                    if (isExternal) {
+                        val latestSet = exercise.completedSets.last()
+                        val latestSetNumber = latestSet.setNumber
+                        val latestSetTotalReps = exercise.completedSets
+                            .filter { it.setNumber == latestSetNumber }
+                            .sumOf { it.reps }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        if (quickAttachDropOpen) {
+                            QuickAttachDropCard(
+                                exerciseIndex = index,
+                                parentSetNumber = latestSetNumber,
+                                weightText = quickAttachDropWeight,
+                                repsText = quickAttachDropReps,
+                                unit = selectedUnit,
+                                onWeightChange = { quickAttachDropWeight = it },
+                                onRepsChange = { quickAttachDropReps = it },
+                                onConfirm = {
+                                    val dReps = quickAttachDropReps.toIntOrNull()?.takeIf { it > 0 } ?: 4
+                                    val dWeight = quickAttachDropWeight.toDoubleOrNull()
+                                    onAttachDropInstant(latestSetNumber, dReps, dWeight, selectedUnit)
+                                    quickAttachDropOpen = false
+                                },
+                                onCancel = { quickAttachDropOpen = false },
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp, bottom = 2.dp),
+                                horizontalArrangement = Arrangement.Start,
+                            ) {
+                                Surface(
+                                    color = colors.warning.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val baseWeight = latestSet.weight?.let { w ->
+                                                if (latestSet.weightUnit == selectedUnit) w
+                                                else if (selectedUnit == WeightUnit.LB) w * 2.20462262
+                                                else w * 0.45359237
+                                            } ?: weightInput.toDoubleOrNull() ?: 12.0
+                                            quickAttachDropWeight = formatWeightTrimmed(suggestDropWeight(baseWeight, selectedUnit))
+                                            quickAttachDropReps = (exercise.targetReps - latestSetTotalReps).coerceAtLeast(4).toString()
+                                            quickAttachDropOpen = true
+                                        }
+                                        .testTag("attach_drop_button_$index"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = "↳ + DROP ON S$latestSetNumber",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.warning,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1642,6 +2029,74 @@ private fun ActiveExerciseLadderRow(
                             )
                         }
                     }
+                    if (isExternal) {
+                        Surface(
+                            color = if (dropStages.isNotEmpty()) colors.warning.copy(alpha = 0.18f) else colors.elevatedSurface.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (dropStages.isNotEmpty()) colors.warning else colors.warning.copy(alpha = 0.45f),
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val prevWeight = dropStages.lastOrNull()?.weightText?.toDoubleOrNull()
+                                        ?: weightInput.toDoubleOrNull()
+                                        ?: 12.0
+                                    val suggestedW = suggestDropWeight(prevWeight, selectedUnit)
+                                    val loggedSoFar = (repsInput.toIntOrNull() ?: 0) + dropStages.sumOf { it.repsText.toIntOrNull() ?: 0 }
+                                    val suggestedR = (exercise.targetReps - loggedSoFar).coerceAtLeast(4)
+                                    dropStages = dropStages + DropStageDraft(
+                                        weightText = formatWeightTrimmed(suggestedW),
+                                        repsText = suggestedR.toString(),
+                                    )
+                                }
+                                .testTag("active_add_drop_stage_$index"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = if (dropStages.isEmpty()) "+ DROP" else "+ DROP (${dropStages.size})",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.warning,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isExternal && dropStages.isNotEmpty()) {
+                    DropSetStagesEditor(
+                        exerciseIndex = index,
+                        mainWeightText = weightInput,
+                        mainRepsText = repsInput,
+                        unit = selectedUnit,
+                        stages = dropStages,
+                        onUpdateStage = { stageIdx, updated ->
+                            dropStages = dropStages.toMutableList().also { list ->
+                                if (stageIdx in list.indices) list[stageIdx] = updated
+                            }
+                        },
+                        onRemoveStage = { stageIdx ->
+                            dropStages = dropStages.toMutableList().also { list ->
+                                if (stageIdx in list.indices) list.removeAt(stageIdx)
+                            }
+                        },
+                        onAddAnotherDrop = {
+                            val prevW = dropStages.lastOrNull()?.weightText?.toDoubleOrNull()
+                                ?: weightInput.toDoubleOrNull()
+                                ?: 10.0
+                            dropStages = dropStages + DropStageDraft(
+                                weightText = formatWeightTrimmed(suggestDropWeight(prevW, selectedUnit)),
+                                repsText = "4",
+                            )
+                        },
+                    )
                 }
 
                 if (showTagDrawer) {
@@ -1771,8 +2226,31 @@ private fun ActiveExerciseLadderRow(
                                 logSpinCount += 1
                                 val reps = repsInput.toIntOrNull()?.takeIf { it > 0 } ?: exercise.targetReps
                                 val weight = if (isExternal) weightInput.toDoubleOrNull() else null
-                                onLogSetInstant(reps, weight, selectedUnit, markAsPr || autoDetectedPr, selectedSetType, selectedRpe)
+                                val parsedDrops = if (isExternal) {
+                                    dropStages.mapNotNull { st ->
+                                        val dReps = st.repsText.toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+                                        DropSetStageInput(
+                                            weight = st.weightText.toDoubleOrNull(),
+                                            reps = dReps,
+                                        )
+                                    }
+                                } else {
+                                    emptyList()
+                                }
+                                onLogSetInstant(
+                                    reps,
+                                    weight,
+                                    selectedUnit,
+                                    markAsPr || autoDetectedPr,
+                                    selectedSetType,
+                                    selectedRpe,
+                                    parsedDrops,
+                                )
                                 markAsPr = false
+                                dropStages = emptyList()
+                                if (selectedSetType == SetType.DROP_SET) {
+                                    selectedSetType = SetType.WORKING
+                                }
                             },
                         )
                         .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -1788,7 +2266,11 @@ private fun ActiveExerciseLadderRow(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.active_workout_log_set),
+                            text = if (dropStages.isNotEmpty()) {
+                                "LOG DROP SET"
+                            } else {
+                                stringResource(R.string.active_workout_log_set)
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isCurrent) colors.onAccent else colors.primaryText,
                         )
@@ -1797,7 +2279,8 @@ private fun ActiveExerciseLadderRow(
             }
 
             // One-tap Repeat Last Set action when at least one set has been logged
-            val lastLoggedSet = exercise.completedSets.lastOrNull()
+            val lastLoggedSet = exercise.completedSets.lastOrNull { it.setType != SetType.DROP_SET }
+                ?: exercise.completedSets.lastOrNull()
             if (lastLoggedSet != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 val repeatInteraction = remember { MutableInteractionSource() }
@@ -1827,6 +2310,7 @@ private fun ActiveExerciseLadderRow(
                                     false,
                                     lastLoggedSet.setType,
                                     lastLoggedSet.rpe,
+                                    emptyList(),
                                 )
                             },
                         )
@@ -2020,88 +2504,6 @@ private fun GymStepperField(
     }
 }
 
-@Composable
-private fun MidWorkoutExercisePickerDialog(
-    title: String,
-    subtitle: String,
-    exercises: List<ExerciseDefinition>,
-    onDismiss: () -> Unit,
-    onSelect: (ExerciseDefinition) -> Unit,
-) {
-    val colors = TrainingTheme.colors
-    var filter by remember { mutableStateOf("") }
-    val filtered = remember(filter, exercises) {
-        if (filter.isBlank()) exercises.take(12)
-        else exercises.filter { matchesFuzzyQuery(it, filter) }.take(12)
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.elevatedSurface,
-        title = {
-            Column {
-                Text(title, style = MaterialTheme.typography.headlineSmall, color = colors.primaryText)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.secondaryText)
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = filter,
-                    onValueChange = { filter = it },
-                    placeholder = { Text("Filter exercises...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    filtered.take(6).forEach { ex ->
-                        Surface(
-                            color = colors.secondarySurface,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.divider),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelect(ex) }
-                                .testTag("mid_workout_pick_${ex.id}"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = ex.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.primaryText,
-                                    )
-                                    Text(
-                                        text = "${ex.primaryGroup} · ${ex.equipment.label}",
-                                        style = TrainingMonoStyles.microCaption,
-                                        color = colors.secondaryText,
-                                    )
-                                }
-                                Text(
-                                    text = "SELECT",
-                                    style = TrainingMonoStyles.microCaption,
-                                    color = colors.accent,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("CANCEL", color = colors.secondaryText)
-            }
-        },
-    )
-}
 
 fun formatWeightTrimmed(weight: Double): String =
     if (weight % 1.0 == 0.0) weight.toInt().toString() else String.format(Locale.US, "%.1f", weight)
@@ -2111,8 +2513,11 @@ private data class WorkoutCompletionSummary(
     val completedExercises: Int,
     val totalExercises: Int,
     val totalSets: Int,
+    val totalReps: Int = 0,
     val personalRecords: Int,
     val reliableDurationSeconds: Long?,
+    val previousComparisonLine: String = "",
+    val syncPreview: SessionPlanSyncPreview? = null,
 )
 
 @Composable
@@ -2265,6 +2670,8 @@ internal fun EditLoggedSetDialog(
 @Composable
 private fun WorkoutCompletionSummaryDialog(
     summary: WorkoutCompletionSummary,
+    planSynced: Boolean = false,
+    onSyncToPlan: () -> Unit = {},
     onDone: () -> Unit,
 ) {
     val colors = TrainingTheme.colors
@@ -2310,7 +2717,7 @@ private fun WorkoutCompletionSummaryDialog(
                         )
                     }
                     Column {
-                        Text("SETS LOGGED", style = TrainingMonoStyles.microCaption, color = colors.mutedText)
+                        Text("SETS", style = TrainingMonoStyles.microCaption, color = colors.mutedText)
                         Text(
                             text = summary.totalSets.toString(),
                             style = MaterialTheme.typography.titleLarge,
@@ -2318,13 +2725,28 @@ private fun WorkoutCompletionSummaryDialog(
                         )
                     }
                     Column {
-                        Text("PR SETS", style = TrainingMonoStyles.microCaption, color = colors.mutedText)
+                        Text("REPS", style = TrainingMonoStyles.microCaption, color = colors.mutedText)
+                        Text(
+                            text = summary.totalReps.toString(),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.primaryText,
+                        )
+                    }
+                    Column {
+                        Text("PRs", style = TrainingMonoStyles.microCaption, color = colors.mutedText)
                         Text(
                             text = summary.personalRecords.toString(),
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.primaryText,
                         )
                     }
+                }
+                if (summary.previousComparisonLine.isNotBlank()) {
+                    Text(
+                        text = summary.previousComparisonLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.recoveryGreen,
+                    )
                 }
                 summary.reliableDurationSeconds?.takeIf { it > 0L }?.let { seconds ->
                     Text(
@@ -2333,6 +2755,70 @@ private fun WorkoutCompletionSummaryDialog(
                         color = colors.secondaryText,
                     )
                 }
+
+                // Dynamic Routine Evolution Prompt (Strong / Hevy pattern)
+                summary.syncPreview?.let { preview ->
+                    Surface(
+                        color = if (planSynced) colors.recoveryGreen.copy(alpha = 0.14f) else colors.accentSubtle,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (planSynced) colors.recoveryGreen.copy(alpha = 0.55f) else colors.accent.copy(alpha = 0.50f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("workout_summary_plan_sync_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (planSynced) "PLAN EVOLVED" else "UPDATE YOUR PLAN?",
+                                style = TrainingMonoStyles.microCaption,
+                                color = if (planSynced) colors.recoveryGreen else colors.accent,
+                            )
+                            Text(
+                                text = if (planSynced) {
+                                    "\"${preview.dayTitle}\" is now updated for future weeks. Past history stays untouched."
+                                } else {
+                                    "Changes vs ${preview.dayTitle}: ${preview.summaryLine}. Tap below to update your saved plan, or tap Done to keep this one-time only."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.primaryText,
+                            )
+                            if (planSynced) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.testTag("workout_summary_plan_synced_badge"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Plan updated",
+                                        tint = colors.recoveryGreen,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "SAVED TO PLAN TEMPLATE",
+                                        style = TrainingMonoStyles.microCaption,
+                                        color = colors.recoveryGreen,
+                                    )
+                                }
+                            } else {
+                                TrainingPrimaryButton(
+                                    text = "UPDATE PLAN TEMPLATE",
+                                    trailingIcon = Icons.Filled.SwapHoriz,
+                                    onClick = onSyncToPlan,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("workout_summary_sync_plan_button"),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Text(
                     text = "NEXT STEP: Tap View Summary on Home or Progress to share your workout card.",
                     style = MaterialTheme.typography.bodySmall,
@@ -2367,15 +2853,15 @@ private fun ActiveWorkoutLiveCoachBar(
     val current = exercises[safeIndex]
     val nonSkippedIndexed = exercises.withIndex().filter { !it.value.isSkipped }
     val allTargetsComplete = nonSkippedIndexed.isNotEmpty() &&
-        nonSkippedIndexed.all { it.value.completedSets.size >= it.value.targetSets.coerceAtLeast(1) }
+        nonSkippedIndexed.all { it.value.primarySetCount >= it.value.targetSets.coerceAtLeast(1) }
 
     val nextIncomplete = nonSkippedIndexed.firstOrNull {
-        it.index > safeIndex && it.value.completedSets.size < it.value.targetSets.coerceAtLeast(1)
+        it.index > safeIndex && it.value.primarySetCount < it.value.targetSets.coerceAtLeast(1)
     } ?: nonSkippedIndexed.firstOrNull {
-        it.index != safeIndex && it.value.completedSets.size < it.value.targetSets.coerceAtLeast(1)
+        it.index != safeIndex && it.value.primarySetCount < it.value.targetSets.coerceAtLeast(1)
     }
 
-    val currentDone = current.isSkipped || current.completedSets.size >= current.targetSets.coerceAtLeast(1)
+    val currentDone = current.isSkipped || current.primarySetCount >= current.targetSets.coerceAtLeast(1)
 
     val (coachBadge, coachLine, highlightColor) = when {
         allTargetsComplete -> Triple(
@@ -2390,12 +2876,12 @@ private fun ActiveWorkoutLiveCoachBar(
         )
         restSecondsRemaining > 0 -> Triple(
             "RESTING",
-            "Get ready for Set ${current.completedSets.size + 1}/${current.targetSets} · ${current.exerciseName}",
+            "Get ready for Set ${current.primarySetCount + 1}/${current.targetSets} · ${current.exerciseName}",
             colors.accent,
         )
         else -> Triple(
             "STEP ${safeIndex + 1}/${exercises.size}",
-            "Do Set ${current.completedSets.size + 1}/${current.targetSets} · ${current.exerciseName} (${current.targetReps} reps)",
+            "Do Set ${current.primarySetCount + 1}/${current.targetSets} · ${current.exerciseName} (${current.targetReps} reps)",
             colors.accent,
         )
     }

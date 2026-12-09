@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -96,11 +97,14 @@ import com.example.core.time.TrainingDate
 import com.example.data.local.ExerciseLoadType
 import com.example.data.local.WeightUnit
 import com.example.data.repository.TrainingRepository
+import com.example.domain.model.EquipmentPreference
 import com.example.domain.model.ExerciseReferenceCatalog
+import com.example.domain.model.ExperienceLevelPreference
 import com.example.domain.model.PlannedExercise
 import com.example.domain.model.PresetMuscleGroup
 import com.example.domain.model.PresetMuscleSubgroup
 import com.example.domain.model.StartWorkoutResult
+import com.example.domain.model.TrainingGoalPreference
 import com.example.domain.model.WorkoutDayPlan
 import com.example.domain.usecase.TrainingDashboardCalculators
 import com.example.ui.theme.TrainingMonoStyles
@@ -238,6 +242,7 @@ fun PlansDestinationScreen(
                             isRestDay = isRest,
                             estimatedDurationMinutes = if (isRest) null else dayToEdit.estimatedDurationMinutes ?: 50,
                         )
+                        snackbarHostState.showSnackbar("Reusable template updated · existing custom weeks kept intact")
                     }
                 }
             },
@@ -419,24 +424,68 @@ fun PlansDestinationScreen(
     }
 
     if (showCreateNewPlanModal) {
-        CreateNewPlanDialog(
+        val profile = rawData?.userProfile
+        val initialGoal = remember(profile?.trainingGoal) {
+            TrainingGoalPreference.entries.firstOrNull {
+                it.name.equals(profile?.trainingGoal, ignoreCase = true) ||
+                    it.label.equals(profile?.trainingGoal, ignoreCase = true)
+            }
+        }
+        val initialExperience = remember(profile?.experienceLevel) {
+            ExperienceLevelPreference.entries.firstOrNull {
+                it.name.equals(profile?.experienceLevel, ignoreCase = true) ||
+                    it.label.equals(profile?.experienceLevel, ignoreCase = true)
+            }
+        }
+        val initialEquipment = remember(profile?.equipmentPreference) {
+            EquipmentPreference.entries.firstOrNull {
+                it.name.equals(profile?.equipmentPreference, ignoreCase = true) ||
+                    it.label.equals(profile?.equipmentPreference, ignoreCase = true)
+            }
+        }
+        QuickPlanBuilderSheet(
             customMuscleGroups = customMuscles,
+            initialGoal = initialGoal,
+            initialExperience = initialExperience,
+            initialEquipment = initialEquipment,
             onDismiss = { showCreateNewPlanModal = false },
-            onCreateMuscleSchedule = { name, specs ->
+            onCreateGeneratedRoutine = { routine, customName ->
+                showCreateNewPlanModal = false
+                scope.launch {
+                    repository.createPlanFromGeneratedRoutine(
+                        routine = routine,
+                        customPlanName = customName,
+                        preferredUnit = preferredUnit,
+                    )
+                    val label = customName.trim().ifBlank { routine.planName }
+                    snackbarHostState.showSnackbar("Plan ready: $label")
+                }
+            },
+            onCreateMuscleSchedule = { name, specs, autoFill ->
                 showCreateNewPlanModal = false
                 scope.launch {
                     repository.createMuscleSchedulePlan(
                         planName = name,
-                        description = "Flexible weekly anatomical muscle schedule.",
+                        description = if (autoFill) {
+                            "Custom weekly schedule with starter exercises ready to train."
+                        } else {
+                            "Flexible weekly anatomical muscle schedule."
+                        },
                         daySpecs = specs,
+                        autoFillExercises = autoFill,
                     )
-                    snackbarHostState.showSnackbar("Saved muscle schedule: $name")
+                    snackbarHostState.showSnackbar(
+                        if (autoFill) "Plan ready with exercises: $name" else "Saved muscle schedule: $name",
+                    )
                 }
             },
             onCreateFromScratch = { name ->
                 showCreateNewPlanModal = false
                 scope.launch {
-                    repository.createBlankScratchPlan(planName = name, description = "Custom anatomical split built from scratch.")
+                    repository.createBlankScratchPlan(
+                        planName = name,
+                        description = "Custom anatomical split built from scratch.",
+                    )
                     snackbarHostState.showSnackbar("Created blank plan: $name")
                 }
             },
@@ -776,7 +825,25 @@ fun PlansDestinationScreen(
                                                 icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                                 contentDescription = "Next week",
                                                 onClick = {
-                                                    selectedWeekStartIso = selectedWeekStart.plusDays(7).toIsoString()
+                                                    val nextStart = selectedWeekStart.plusDays(7)
+                                                    val nextHasOverrides = weeklyOverrides.any {
+                                                        it.planId == activePlan.id && it.weekStart == nextStart
+                                                    }
+                                                    val currentHasOverrides = weeklyOverrides.any {
+                                                        it.planId == activePlan.id && it.weekStart == selectedWeekStart
+                                                    }
+                                                    selectedWeekStartIso = nextStart.toIsoString()
+                                                    if (!nextHasOverrides && currentHasOverrides) {
+                                                        val snapshotToCopy = displayedDays
+                                                        scope.launch {
+                                                            repository.copyWeekSchedule(
+                                                                planId = activePlan.id,
+                                                                sourceDays = snapshotToCopy,
+                                                                targetWeekStart = nextStart,
+                                                            )
+                                                            snackbarHostState.showSnackbar("Drafted ${nextStart.weekRangeLabel()} from prior week (isolated)")
+                                                        }
+                                                    }
                                                 },
                                                 modifier = Modifier.testTag("plans_next_week_button"),
                                             )
@@ -898,9 +965,101 @@ fun PlansDestinationScreen(
                                                 }
                                             }
                                         }
+
+                                        // Secondary Week Controls: Restore from Template OR Start Blank Week
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Surface(
+                                                color = colors.background,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, colors.divider),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 40.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        scope.launch {
+                                                            repository.resetWeekFromTemplate(
+                                                                planId = activePlan.id,
+                                                                weekStart = selectedWeekStart,
+                                                            )
+                                                            snackbarHostState.showSnackbar("Restored ${selectedWeekStart.weekRangeLabel()} from template")
+                                                        }
+                                                    }
+                                                    .testTag("plans_reset_week_template_button"),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.RestartAlt,
+                                                        contentDescription = null,
+                                                        tint = colors.secondaryText,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "RESET TEMPLATE",
+                                                        style = TrainingMonoStyles.microCaption,
+                                                        color = colors.secondaryText,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+
+                                            Surface(
+                                                color = colors.background,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, colors.divider),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 40.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        scope.launch {
+                                                            repository.clearWeekToBlank(
+                                                                planId = activePlan.id,
+                                                                weekStart = selectedWeekStart,
+                                                            )
+                                                            snackbarHostState.showSnackbar("Cleared ${selectedWeekStart.weekRangeLabel()} to blank week")
+                                                        }
+                                                    }
+                                                    .testTag("plans_blank_week_button"),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.DeleteOutline,
+                                                        contentDescription = null,
+                                                        tint = colors.secondaryText,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "BLANK WEEK",
+                                                        style = TrainingMonoStyles.microCaption,
+                                                        color = colors.secondaryText,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
                                     } else {
                                         Text(
-                                            text = "Reusable default schedule used for all uncustomized weeks. Changing the template never alters completed workout logs.",
+                                            text = "Reusable default schedule used for all uncustomized weeks. Changing the template never alters completed workout logs or already-customized weeks.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.secondaryText,
                                         )
@@ -1002,8 +1161,39 @@ fun PlansDestinationScreen(
                                 .padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            Surface(
+                                color = colors.accentSubtle,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "FASTEST WAY TO START",
+                                        style = TrainingMonoStyles.microCaption,
+                                        color = colors.accent,
+                                    )
+                                    Text(
+                                        text = "Pick your days, goal, and gear — we fill every training day with matched exercises automatically.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.primaryText,
+                                    )
+                                    TrainingPrimaryButton(
+                                        text = "OPEN 10-SECOND PLAN BUILDER",
+                                        trailingIcon = Icons.Filled.AutoAwesome,
+                                        onClick = { showCreateNewPlanModal = true },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("plans_open_smart_builder_button"),
+                                    )
+                                }
+                            }
+
                             Text(
-                                text = "BUILD FROM SCRATCH OR RECOMMENDED TEMPLATE",
+                                text = "OR PICK A QUICK TEMPLATE BELOW",
                                 style = TrainingMonoStyles.microCaption,
                                 color = colors.secondaryText,
                             )
@@ -1414,11 +1604,44 @@ fun PlansDestinationScreen(
                                             )
                                         }
                                         if (day.exercises.isEmpty()) {
-                                            Text(
-                                                text = "Muscles configured — no exercises locked in yet. Select exercises below or right before starting on the Log page.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.mutedText,
-                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(
+                                                    text = if (day.muscleGroups.isNotEmpty()) {
+                                                        "Muscles set (${day.muscleGroups.joinToString(", ")}) — tap Auto-Fill to load 4 matched exercises instantly, or pick them yourself."
+                                                    } else {
+                                                        "No exercises locked in yet. Tap Edit to pick muscles or add exercises below."
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.secondaryText,
+                                                )
+                                                if (day.muscleGroups.isNotEmpty()) {
+                                                    TrainingPrimaryButton(
+                                                        text = "AUTO-FILL EXERCISES",
+                                                        trailingIcon = Icons.Filled.AutoAwesome,
+                                                        onClick = {
+                                                            scope.launch {
+                                                                val addedCount = repository.autoFillExercisesForDay(
+                                                                    planId = activePlan.id,
+                                                                    day = day,
+                                                                    weekStart = selectedWeekStart,
+                                                                    isSpecificWeek = scheduleScope == PlanScheduleScope.SPECIFIC_WEEK,
+                                                                    preferredUnit = preferredUnit,
+                                                                )
+                                                                snackbarHostState.showSnackbar(
+                                                                    if (addedCount > 0) {
+                                                                        "Added $addedCount matched exercises to ${day.title}"
+                                                                    } else {
+                                                                        "No additional exercises available to auto-fill"
+                                                                    },
+                                                                )
+                                                            }
+                                                        },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .testTag("auto_fill_exercises_day_${day.dayOfWeek}"),
+                                                    )
+                                                }
+                                            }
                                         } else {
                                             day.exercises.forEachIndexed { exIdx, ex ->
                                                 val exRowInteraction = remember { MutableInteractionSource() }

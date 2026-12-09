@@ -209,6 +209,12 @@ fun ProgressDestinationScreen(
                 today = today,
             )
         }
+        val muscleFreshnessReport = remember(data.allSessions, today) {
+            ProgressiveOverloadAndHistoryCalculators.calculateMuscleFreshness(
+                allSessions = data.allSessions,
+                today = today,
+            )
+        }
         val overloadSummary = remember(scopedSessions, preferredUnit) {
             ProgressiveOverloadAndHistoryCalculators.calculateProgressiveOverload(
                 allSessions = scopedSessions,
@@ -284,6 +290,14 @@ fun ProgressDestinationScreen(
                 "Repeat these lifts next session to unlock side-by-side overload comparison."
             else ->
                 "${completedInRange.size} session${if (completedInRange.size == 1) "" else "s"} analyzed in ${selectedRange.shortLabel}."
+        }
+
+        val nextOpportunity = remember(overloadSummary, muscleReport, preferredUnit) {
+            ProgressiveOverloadAndHistoryCalculators.buildNextOpportunityInsight(
+                overloadSummary = overloadSummary,
+                muscleReport = muscleReport,
+                preferredUnit = preferredUnit,
+            )
         }
 
         val animatedSessionsThisWeek = rememberAnimatedMetricFloat(
@@ -506,6 +520,32 @@ fun ProgressDestinationScreen(
                                         color = colors.primaryText,
                                     )
                                 }
+                            }
+                        }
+
+                        // Next Opportunity Coaching Strip (Section 7.1)
+                        Surface(
+                            color = colors.elevatedSurface.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("progress_next_opportunity_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = "NEXT OPPORTUNITY",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.accent,
+                                )
+                                Text(
+                                    text = nextOpportunity,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.primaryText,
+                                )
                             }
                         }
                     }
@@ -743,6 +783,7 @@ fun ProgressDestinationScreen(
                             points = activeChartPoints,
                             unit = preferredUnit,
                             metric = chartMetric,
+                            onOpenSessionDetail = onOpenSessionDetail,
                         )
                     }
                 }
@@ -757,7 +798,11 @@ fun ProgressDestinationScreen(
                         .testTag("progress_muscle_distribution_section"),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    EditorialSectionHeader(eyebrow = "MUSCLE BALANCE")
+                    EditorialSectionHeader(eyebrow = "MUSCLE BALANCE & RECOVERY")
+                    MuscleFreshnessReadinessCard(
+                        report = muscleFreshnessReport,
+                        cardTestTag = "progress_muscle_freshness_card",
+                    )
                     MuscleGroupProgressionCard(
                         report = muscleReport,
                         showAll = showAllMuscles,
@@ -891,11 +936,12 @@ fun ProgressDestinationScreen(
                     BodyMeasurementsSection(
                         measurements = bodyMeasurements,
                         preferredUnit = preferredUnit,
-                        onLogMeasurement = { weightKg, bf, waist, chest, arms, notes ->
+                        onLogMeasurement = { weightKg, heightCm, bf, waist, chest, arms, notes ->
                             scope.launch {
                                 repository.logBodyMeasurement(
                                     recordedDate = today,
                                     weightKg = weightKg,
+                                    heightCm = heightCm,
                                     bodyFatPercent = bf,
                                     waistCm = waist,
                                     chestCm = chest,
@@ -1206,6 +1252,15 @@ private fun ProgressiveOverloadExerciseRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (item.coachingFeedback.isNotBlank()) {
+                Text(
+                    text = item.coachingFeedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.secondaryText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 text = "${item.muscleGroup} · ${item.sessionCount}x · ${item.latestDateLabel}",
                 style = TrainingMonoStyles.microCaption,
@@ -1217,13 +1272,20 @@ private fun ProgressiveOverloadExerciseRow(
         Spacer(modifier = Modifier.width(10.dp))
         Column(
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             EditorialStatusTag(
                 label = badgeText,
                 containerColor = tagBg,
                 contentColor = tagColor,
             )
+            if (item.threeSessionRisingTrend) {
+                EditorialStatusTag(
+                    label = "3X TREND ↑",
+                    containerColor = colors.accentSubtle,
+                    contentColor = colors.accent,
+                )
+            }
             if (item.status == OverloadStatus.HEAVIER_LOWER_REPS) {
                 Text(
                     text = item.deltaLabel,
@@ -1318,6 +1380,11 @@ private fun MuscleGroupProgressionCard(
                             key = "muscle_bar_${item.muscleGroup}_${item.totalSets}",
                         )
                         val freqText = String.format(Locale.US, "%.1f/wk", item.weeklyFrequency)
+                        val indirectSuffix = if (item.indirectWeightedSets > 0.0) {
+                            " (+${formatWeightTrimmed(item.indirectWeightedSets)} ind)"
+                        } else {
+                            ""
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1330,7 +1397,7 @@ private fun MuscleGroupProgressionCard(
                                     color = colors.primaryText,
                                 )
                                 Text(
-                                    text = "${item.totalSets} sets · $freqText · $pct%",
+                                    text = "${item.directSets} direct$indirectSuffix · $freqText · $pct%",
                                     style = TrainingMonoStyles.microCaption,
                                     color = if (idx == 0) colors.accent else colors.secondaryText,
                                 )
@@ -1365,6 +1432,36 @@ private fun MuscleGroupProgressionCard(
                             }
                         }
                     }
+
+                    if (report.indirectOnlyCredits.isNotEmpty()) {
+                        EditorialDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "SECONDARY / INDIRECT STIMULUS ONLY (0.5× CREDIT)",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.mutedText,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                report.indirectOnlyCredits.forEach { credit ->
+                                    EditorialStatusTag(
+                                        label = "${credit.muscleGroup} +${formatWeightTrimmed(credit.indirectWeightedSets)}",
+                                        containerColor = colors.elevatedSurface,
+                                        contentColor = colors.secondaryText,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = report.weightingDisclosure,
+                        style = TrainingMonoStyles.microCaption,
+                        color = colors.mutedText,
+                        modifier = Modifier.testTag("progress_muscle_model_disclosure"),
+                    )
 
                     if (report.trainedMuscles.size > 6) {
                         Spacer(modifier = Modifier.height(2.dp))
@@ -1488,14 +1585,21 @@ private fun StrengthProgressionChartCard(
     points: List<StrengthChartPoint>,
     unit: WeightUnit,
     metric: StrengthChartMetric,
+    onOpenSessionDetail: (Long) -> Unit = {},
 ) {
     val colors = TrainingTheme.colors
+    val haptic = LocalHapticFeedback.current
     val isEstimate = metric == StrengthChartMetric.ESTIMATED_1RM
     val values = remember(points, metric) {
         points.map { pt ->
             if (isEstimate) pt.estimated1RmConverted else pt.loggedWeightConverted
         }
     }
+    var selectedIndex by remember(exerciseName, points.size) {
+        mutableStateOf((points.lastIndex).coerceAtLeast(0))
+    }
+    val safeIndex = selectedIndex.coerceIn(0, (points.lastIndex).coerceAtLeast(0))
+    val inspectedPoint = points.getOrNull(safeIndex)
 
     Surface(
         color = colors.secondarySurface,
@@ -1668,17 +1772,27 @@ private fun StrengthProgressionChartCard(
                             style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
 
+                        coords.getOrNull(safeIndex)?.let { sel ->
+                            drawLine(
+                                color = curveColor.copy(alpha = 0.45f),
+                                start = Offset(sel.x, padTop),
+                                end = Offset(sel.x, size.height - padBottom),
+                                strokeWidth = 1.2.dp.toPx(),
+                            )
+                        }
+
                         coords.forEachIndexed { idx, pt ->
-                            if (idx == coords.lastIndex) {
+                            val isSelectedPt = idx == safeIndex
+                            if (isSelectedPt) {
                                 drawCircle(
-                                    color = curveColor.copy(alpha = 0.28f),
+                                    color = curveColor.copy(alpha = 0.30f),
                                     radius = 9.5.dp.toPx(),
                                     center = pt,
                                 )
                             }
                             drawCircle(colors.background, radius = 5.5.dp.toPx(), center = pt)
                             drawCircle(
-                                color = if (idx == coords.lastIndex) curveColor else colors.primaryText,
+                                color = if (isSelectedPt) curveColor else colors.primaryText,
                                 radius = 3.8.dp.toPx(),
                                 center = pt,
                             )
@@ -1686,17 +1800,104 @@ private fun StrengthProgressionChartCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Interactive Session Point Selector Strip
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    points.forEach { pt ->
-                        Text(
-                            text = pt.dateShort,
-                            style = TrainingMonoStyles.microCaption,
-                            color = colors.mutedText,
-                        )
+                    points.forEachIndexed { idx, pt ->
+                        val isSelectedPt = idx == safeIndex
+                        Surface(
+                            color = if (isSelectedPt) colors.accentSubtle else colors.elevatedSurface,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (isSelectedPt) colors.accent else colors.divider),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedIndex = idx
+                                }
+                                .testTag("chart_point_$idx"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = pt.dateShort,
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = if (isSelectedPt) colors.accent else colors.mutedText,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Inspected Point Telemetry + Direct Source Workout Link
+                if (inspectedPoint != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        color = colors.elevatedSurface.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.divider),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "${inspectedPoint.dateShort} · ${formatWeightTrimmed(inspectedPoint.loggedWeightConverted)} ${unit.label} × ${inspectedPoint.reps}",
+                                    style = TrainingMonoStyles.telemetrySmall,
+                                    color = colors.primaryText,
+                                )
+                                Text(
+                                    text = "Est. 1RM (Epley): ${formatWeightTrimmed(inspectedPoint.estimated1RmConverted)} ${unit.label}",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.mutedText,
+                                )
+                            }
+                            if (inspectedPoint.sessionId > 0L) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    color = colors.accentSubtle,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenSessionDetail(inspectedPoint.sessionId)
+                                        }
+                                        .testTag("progress_chart_open_workout_button"),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = "OPEN WORKOUT",
+                                            style = TrainingMonoStyles.microCaption,
+                                            color = colors.accent,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

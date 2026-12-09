@@ -434,12 +434,24 @@ fun SessionDetailScreen(
                                 } else {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         ex.completedSets.forEach { set ->
+                                            val isDrop = set.setType == SetType.DROP_SET
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .padding(start = if (isDrop) 18.dp else 0.dp)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(colors.secondarySurface.copy(alpha = 0.80f))
-                                                    .border(1.dp, colors.glassBorder.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                                    .background(
+                                                        if (isDrop) {
+                                                            colors.warning.copy(alpha = 0.08f)
+                                                        } else {
+                                                            colors.secondarySurface.copy(alpha = 0.80f)
+                                                        },
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        if (isDrop) colors.warning.copy(alpha = 0.40f) else colors.glassBorder.copy(alpha = 0.55f),
+                                                        RoundedCornerShape(10.dp),
+                                                    )
                                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -449,12 +461,20 @@ fun SessionDetailScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
                                                     Text(
-                                                        text = "SET ${set.setNumber}",
+                                                        text = if (isDrop) "↳ DROP (S${set.setNumber})" else "SET ${set.setNumber}",
                                                         style = TrainingMonoStyles.telemetrySmall,
-                                                        color = colors.secondaryText,
+                                                        color = if (isDrop) colors.warning else colors.secondaryText,
                                                     )
                                                     if (set.setType != SetType.WORKING) {
                                                         SetTypeBadge(setType = set.setType)
+                                                    }
+                                                    if (set.editedAtMillis != null) {
+                                                        EditorialStatusTag(
+                                                            label = "EDITED",
+                                                            containerColor = colors.warningSubtle,
+                                                            contentColor = colors.warning,
+                                                            modifier = Modifier.testTag("session_set_edited_badge_${set.id}"),
+                                                        )
                                                     }
                                                 }
                                                 val loadLabel = if (set.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && set.weight != null) {
@@ -468,8 +488,8 @@ fun SessionDetailScreen(
                                                 ) {
                                                     Text(
                                                         text = loadLabel,
-                                                        style = TrainingMonoStyles.telemetryLarge,
-                                                        color = colors.primaryText,
+                                                        style = if (isDrop) TrainingMonoStyles.telemetrySmall else TrainingMonoStyles.telemetryLarge,
+                                                        color = if (isDrop) colors.secondaryText else colors.primaryText,
                                                     )
                                                     set.rpe?.let { loggedRpe ->
                                                         RpeBadge(rpe = loggedRpe)

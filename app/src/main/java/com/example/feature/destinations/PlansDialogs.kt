@@ -1,5 +1,6 @@
 package com.example.feature.destinations
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -134,6 +137,11 @@ internal fun EditWorkoutDayDialog(
     val (majorMuscles, subdivisionMuscles) = remember(customMuscleGroups) {
         anatomicalMuscleOptions(customMuscleGroups)
     }
+    var showSubdivisions by remember(day.id, day.dayOfWeek, day.isWeekCustomized) {
+        mutableStateOf(
+            day.muscleGroups.any { m -> subdivisionMuscles.any { it.equals(m, ignoreCase = true) } },
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -217,25 +225,59 @@ internal fun EditWorkoutDayDialog(
                         }
                     }
 
-                    Text(
-                        text = "ANATOMICAL SUBDIVISIONS (BICEPS, TRICEPS, QUADS, CHEST HEADS…)",
-                        style = TrainingMonoStyles.microCaption,
-                        color = colors.secondaryText,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    val selectedSubCount = remember(selectedMuscles, subdivisionMuscles) {
+                        selectedMuscles.count { it in subdivisionMuscles }
+                    }
+                    Surface(
+                        color = colors.secondarySurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.divider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showSubdivisions = !showSubdivisions }
+                            .testTag("edit_day_toggle_subdivisions"),
                     ) {
-                        subdivisionMuscles.forEach { sub ->
-                            val selected = sub in selectedMuscles
-                            MuscleSelectionChip(
-                                label = sub,
-                                selected = selected,
-                                onClick = {
-                                    selectedMuscles = if (selected) selectedMuscles - sub else selectedMuscles + sub
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (selectedSubCount > 0) {
+                                    "SPECIFIC MUSCLES ($selectedSubCount SELECTED)"
+                                } else {
+                                    "+ SPECIFIC MUSCLES (BICEPS, TRICEPS, QUADS…)"
                                 },
-                                testTag = "assign_muscle_chip_${sub.replace(" ", "_")}",
+                                style = TrainingMonoStyles.microCaption,
+                                color = if (selectedSubCount > 0) colors.accent else colors.secondaryText,
+                                modifier = Modifier.weight(1f),
                             )
+                            Icon(
+                                imageVector = if (showSubdivisions) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = if (showSubdivisions) "Hide specific muscles" else "Show specific muscles",
+                                tint = colors.secondaryText,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = showSubdivisions) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            subdivisionMuscles.forEach { sub ->
+                                val selected = sub in selectedMuscles
+                                MuscleSelectionChip(
+                                    label = sub,
+                                    selected = selected,
+                                    onClick = {
+                                        selectedMuscles = if (selected) selectedMuscles - sub else selectedMuscles + sub
+                                    },
+                                    testTag = "assign_muscle_chip_${sub.replace(" ", "_")}",
+                                )
+                            }
                         }
                     }
 

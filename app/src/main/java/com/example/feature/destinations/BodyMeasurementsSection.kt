@@ -80,6 +80,7 @@ fun BodyMeasurementsSection(
     preferredUnit: WeightUnit,
     onLogMeasurement: (
         weightKg: Double?,
+        heightCm: Double?,
         bodyFatPercent: Double?,
         waistCm: Double?,
         chestCm: Double?,
@@ -96,6 +97,9 @@ fun BodyMeasurementsSection(
 
     val latest = measurements.firstOrNull()
     val earliest = measurements.lastOrNull()?.takeIf { measurements.size > 1 }
+    val latestRecordedHeight = remember(measurements) {
+        measurements.firstNotNullOfOrNull { it.heightCm }
+    }
     val weightSeries = remember(measurements) {
         measurements
             .filter { it.weightKg != null }
@@ -107,10 +111,11 @@ fun BodyMeasurementsSection(
         LogBodyMeasurementDialog(
             preferredUnit = preferredUnit,
             latest = latest,
+            latestRecordedHeight = latestRecordedHeight,
             onDismiss = { showLogDialog = false },
-            onSave = { weightKg, bf, waist, chest, arms, notes ->
+            onSave = { weightKg, heightCm, bf, waist, chest, arms, notes ->
                 showLogDialog = false
-                onLogMeasurement(weightKg, bf, waist, chest, arms, notes)
+                onLogMeasurement(weightKg, heightCm, bf, waist, chest, arms, notes)
             },
         )
     }
@@ -263,8 +268,9 @@ fun BodyMeasurementsSection(
                         )
                     }
 
-                    // Tape Telemetry Strip (Waist / Chest / Arms)
+                    // Tape & Stature Telemetry Strip (Height / Waist / Chest / Arms — strictly informational, zero BMI)
                     val tapeItems = listOfNotNull(
+                        latestRecordedHeight?.let { "HEIGHT" to "${String.format(Locale.US, "%.0f", it)} CM" },
                         latest.waistCm?.let { "WAIST" to "${String.format(Locale.US, "%.1f", it)} CM" },
                         latest.chestCm?.let { "CHEST" to "${String.format(Locale.US, "%.1f", it)} CM" },
                         latest.armsCm?.let { "ARMS" to "${String.format(Locale.US, "%.1f", it)} CM" },
@@ -296,7 +302,7 @@ fun BodyMeasurementsSection(
                         }
                     }
 
-                    // Bodyweight Trend Sparkline Chart
+                    // Bodyweight Trend Sparkline Chart (or honest insufficient-data state)
                     if (weightSeries.size >= 2) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
@@ -329,6 +335,12 @@ fun BodyMeasurementsSection(
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                             )
                         }
+                    } else if (weightSeries.size == 1) {
+                        Text(
+                            text = "Log one more bodyweight check-in to unlock your trend chart.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedText,
+                        )
                     }
 
                     // Collapsible Check-In History Ledger
@@ -373,6 +385,7 @@ fun BodyMeasurementsSection(
                                 }
                                 val details = listOfNotNull(
                                     weightStr,
+                                    entry.heightCm?.let { "${String.format(Locale.US, "%.0f", it)} CM" },
                                     entry.bodyFatPercent?.let { "${String.format(Locale.US, "%.1f", it)}% BF" },
                                     entry.waistCm?.let { "W ${String.format(Locale.US, "%.1f", it)}" },
                                     entry.chestCm?.let { "C ${String.format(Locale.US, "%.1f", it)}" },
@@ -590,9 +603,11 @@ private fun BodyweightTrendChart(
 private fun LogBodyMeasurementDialog(
     preferredUnit: WeightUnit,
     latest: BodyMeasurementRecord?,
+    latestRecordedHeight: Double?,
     onDismiss: () -> Unit,
     onSave: (
         weightKg: Double?,
+        heightCm: Double?,
         bodyFatPercent: Double?,
         waistCm: Double?,
         chestCm: Double?,
@@ -607,6 +622,9 @@ private fun LogBodyMeasurementDialog(
             String.format(Locale.US, "%.1f", v)
         } ?: ""
         mutableStateOf(prefill)
+    }
+    var heightText by remember {
+        mutableStateOf(latestRecordedHeight?.let { String.format(Locale.US, "%.0f", it) } ?: "")
     }
     var bodyFatText by remember {
         mutableStateOf(latest?.bodyFatPercent?.let { String.format(Locale.US, "%.1f", it) } ?: "")
@@ -635,7 +653,7 @@ private fun LogBodyMeasurementDialog(
                     color = colors.primaryText,
                 )
                 Text(
-                    text = "SAVED LOCALLY ON DEVICE",
+                    text = "OPTIONAL · SAVED LOCALLY · NO BMI SCORING",
                     style = TrainingMonoStyles.microCaption,
                     color = colors.accent,
                 )
@@ -658,6 +676,18 @@ private fun LogBodyMeasurementDialog(
                             .testTag("body_weight_input"),
                     )
                     OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { heightText = it; validationError = null },
+                        label = { Text("Height (cm)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("body_height_input"),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
                         value = bodyFatText,
                         onValueChange = { bodyFatText = it; validationError = null },
                         label = { Text("Body Fat %") },
@@ -667,8 +697,6 @@ private fun LogBodyMeasurementDialog(
                             .weight(1f)
                             .testTag("body_fat_input"),
                     )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = waistText,
                         onValueChange = { waistText = it; validationError = null },
@@ -679,6 +707,8 @@ private fun LogBodyMeasurementDialog(
                             .weight(1f)
                             .testTag("body_waist_input"),
                     )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = chestText,
                         onValueChange = { chestText = it; validationError = null },
@@ -689,17 +719,17 @@ private fun LogBodyMeasurementDialog(
                             .weight(1f)
                             .testTag("body_chest_input"),
                     )
+                    OutlinedTextField(
+                        value = armsText,
+                        onValueChange = { armsText = it; validationError = null },
+                        label = { Text("Arms (cm)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("body_arms_input"),
+                    )
                 }
-                OutlinedTextField(
-                    value = armsText,
-                    onValueChange = { armsText = it; validationError = null },
-                    label = { Text("Arms (cm)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("body_arms_input"),
-                )
                 OutlinedTextField(
                     value = notesText,
                     onValueChange = { notesText = it },
@@ -725,15 +755,16 @@ private fun LogBodyMeasurementDialog(
                     val weightKg = rawWeight?.let {
                         if (preferredUnit == WeightUnit.LB) it / KG_TO_LB else it
                     }
+                    val heightCm = heightText.trim().toDoubleOrNull()?.takeIf { it in 80.0..260.0 }
                     val bf = bodyFatText.trim().toDoubleOrNull()?.takeIf { it > 0.0 }
                     val waist = waistText.trim().toDoubleOrNull()?.takeIf { it > 0.0 }
                     val chest = chestText.trim().toDoubleOrNull()?.takeIf { it > 0.0 }
                     val arms = armsText.trim().toDoubleOrNull()?.takeIf { it > 0.0 }
-                    if (weightKg == null && bf == null && waist == null && chest == null && arms == null) {
+                    if (weightKg == null && heightCm == null && bf == null && waist == null && chest == null && arms == null) {
                         validationError = "Enter at least one measurement to save."
                         return@TextButton
                     }
-                    onSave(weightKg, bf, waist, chest, arms, notesText.trim())
+                    onSave(weightKg, heightCm, bf, waist, chest, arms, notesText.trim())
                 },
                 modifier = Modifier.testTag("body_save_measurement_button"),
             ) {

@@ -22,7 +22,7 @@ import org.json.JSONObject
  *   custom exercises, historical session snapshots, and completed sets cleanly.
  */
 object TrainingBackupSerializer {
-    private const val BACKUP_SCHEMA_VERSION = 5
+    private const val BACKUP_SCHEMA_VERSION = 6
     private const val MAX_BACKUP_BYTES = 5 * 1024 * 1024 // 5 MB safety limit
     private const val MAX_PLANS = 100
     private const val MAX_SESSIONS = 2000
@@ -30,6 +30,7 @@ object TrainingBackupSerializer {
     fun exportToJson(
         snapshot: DashboardRawData,
         exportedAtDate: TrainingDate,
+        bodyMeasurements: List<com.example.domain.model.BodyMeasurementRecord> = emptyList(),
     ): String {
         val root = JSONObject()
         root.put("schemaVersion", BACKUP_SCHEMA_VERSION)
@@ -38,6 +39,18 @@ object TrainingBackupSerializer {
         val profileObj = JSONObject().apply {
             put("displayName", snapshot.userProfile.displayName)
             put("preferredUnit", snapshot.userProfile.preferredUnit.name)
+            if (snapshot.userProfile.trainingFrequency.isNotBlank()) {
+                put("trainingFrequency", snapshot.userProfile.trainingFrequency)
+            }
+            if (snapshot.userProfile.trainingGoal.isNotBlank()) {
+                put("trainingGoal", snapshot.userProfile.trainingGoal)
+            }
+            if (snapshot.userProfile.experienceLevel.isNotBlank()) {
+                put("experienceLevel", snapshot.userProfile.experienceLevel)
+            }
+            if (snapshot.userProfile.equipmentPreference.isNotBlank()) {
+                put("equipmentPreference", snapshot.userProfile.equipmentPreference)
+            }
         }
         root.put("profile", profileObj)
 
@@ -179,6 +192,9 @@ object TrainingBackupSerializer {
                             put("loadType", set.loadType.name)
                             put("isPersonalRecord", set.isPersonalRecord)
                             put("completedAtMillis", set.completedAtMillis)
+                            put("setType", set.setType.name)
+                            if (set.rpe != null) put("rpe", set.rpe)
+                            if (set.editedAtMillis != null) put("editedAtMillis", set.editedAtMillis)
                         },
                     )
                 }
@@ -218,17 +234,40 @@ object TrainingBackupSerializer {
         root.put("completedSessions", snapshot.allSessions.count { it.status == SessionStatus.COMPLETED })
         root.put("totalLoggedSets", snapshot.allSessions.sumOf { it.totalCompletedSets })
 
+        val measurementsArr = JSONArray()
+        bodyMeasurements.forEach { m ->
+            measurementsArr.put(
+                JSONObject().apply {
+                    put("recordedDateIso", m.recordedDate.toIsoString())
+                    if (m.weightKg != null) put("weightKg", m.weightKg)
+                    if (m.heightCm != null) put("heightCm", m.heightCm)
+                    if (m.bodyFatPercent != null) put("bodyFatPercent", m.bodyFatPercent)
+                    if (m.waistCm != null) put("waistCm", m.waistCm)
+                    if (m.chestCm != null) put("chestCm", m.chestCm)
+                    if (m.armsCm != null) put("armsCm", m.armsCm)
+                    if (m.notes.isNotBlank()) put("notes", m.notes)
+                    put("recordedAtMillis", m.recordedAtMillis)
+                },
+            )
+        }
+        root.put("bodyMeasurements", measurementsArr)
+
         return root.toString(2)
     }
 
     data class ParsedBackup(
         val displayName: String?,
         val preferredUnit: WeightUnit?,
+        val trainingFrequency: String? = null,
+        val trainingGoal: String? = null,
+        val experienceLevel: String? = null,
+        val equipmentPreference: String? = null,
         val customMuscleGroups: List<CustomMuscleGroupEntity>,
         val customExercises: List<CustomExerciseEntity>,
         val plans: List<ParsedPlan>,
         val weeklyOverrides: List<ParsedWeeklyOverride> = emptyList(),
         val sessions: List<ParsedSession>,
+        val bodyMeasurements: List<BodyMeasurementEntity> = emptyList(),
     )
 
     data class ParsedWeeklyOverride(
@@ -281,6 +320,10 @@ object TrainingBackupSerializer {
             val preferredUnit = profileObj?.optString("preferredUnit")?.let { raw ->
                 WeightUnit.entries.firstOrNull { it.name == raw }
             }
+            val trainingFrequency = profileObj?.optString("trainingFrequency")?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
+            val trainingGoal = profileObj?.optString("trainingGoal")?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
+            val experienceLevel = profileObj?.optString("experienceLevel")?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
+            val equipmentPreference = profileObj?.optString("equipmentPreference")?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
 
             val customMuscles = mutableListOf<CustomMuscleGroupEntity>()
             root.optJSONArray("customMuscleGroupsList")?.let { arr ->
@@ -459,6 +502,14 @@ object TrainingBackupSerializer {
                                     val setWeight = if (stObj.has("weight") && !stObj.isNull("weight")) {
                                         stObj.optDouble("weight").takeIf { !it.isNaN() && it > 0.0 }
                                     } else null
+                                    val setType = SetType.entries.firstOrNull { it.name == stObj.optString("setType") }?.name
+                                        ?: SetType.WORKING.name
+                                    val setRpe = if (stObj.has("rpe") && !stObj.isNull("rpe")) {
+                                        stObj.optDouble("rpe").takeIf { !it.isNaN() && it in 1.0..10.0 }
+                                    } else null
+                                    val editedAt = if (stObj.has("editedAtMillis") && !stObj.isNull("editedAtMillis")) {
+                                        stObj.optLong("editedAtMillis").takeIf { it > 0L }
+                                    } else null
                                     sets += CompletedSetEntity(
                                         sessionId = 0,
                                         sessionExerciseId = 0,
@@ -469,6 +520,9 @@ object TrainingBackupSerializer {
                                         loadType = setLt,
                                         isPersonalRecord = stObj.optBoolean("isPersonalRecord", false),
                                         completedAtMillis = stObj.optLong("completedAtMillis", startedAt),
+                                        setType = setType,
+                                        rpe = setRpe,
+                                        editedAtMillis = editedAt,
                                     )
                                 }
                             }
@@ -575,18 +629,71 @@ object TrainingBackupSerializer {
                 }
             }
 
-            if (parsedPlans.isEmpty() && parsedSessions.isEmpty() && customExercises.isEmpty() && customMuscles.isEmpty()) {
-                throw IllegalArgumentException("Backup JSON contains no restorable plans, sessions, or custom exercises.")
+            val parsedMeasurements = mutableListOf<BodyMeasurementEntity>()
+            root.optJSONArray("bodyMeasurements")?.let { arr ->
+                for (i in 0 until arr.length().coerceAtMost(2000)) {
+                    val mObj = arr.optJSONObject(i) ?: continue
+                    val dateIso = TrainingDate.fromIsoStringOrNull(mObj.optString("recordedDateIso"))
+                        ?.toIsoString() ?: fallbackDate.toIsoString()
+                    val weightKg = if (mObj.has("weightKg") && !mObj.isNull("weightKg")) {
+                        mObj.optDouble("weightKg").takeIf { !it.isNaN() && it > 0.0 }?.coerceIn(20.0, 400.0)
+                    } else null
+                    val heightCm = if (mObj.has("heightCm") && !mObj.isNull("heightCm")) {
+                        mObj.optDouble("heightCm").takeIf { !it.isNaN() && it > 0.0 }?.coerceIn(80.0, 260.0)
+                    } else null
+                    val bf = if (mObj.has("bodyFatPercent") && !mObj.isNull("bodyFatPercent")) {
+                        mObj.optDouble("bodyFatPercent").takeIf { !it.isNaN() && it > 0.0 }?.coerceIn(2.0, 65.0)
+                    } else null
+                    val waist = if (mObj.has("waistCm") && !mObj.isNull("waistCm")) {
+                        mObj.optDouble("waistCm").takeIf { !it.isNaN() && it > 0.0 }?.coerceIn(40.0, 220.0)
+                    } else null
+                    val chest = if (mObj.has("chestCm") && !mObj.isNull("chestCm")) {
+                        mObj.optDouble("chestCm").takeIf { !it.isNaN() && it > 0.0 }?.coerceIn(50.0, 220.0)
+                    } else null
+                    val arms = if (mObj.has("armsCm") && !mObj.isNull("armsCm")) {
+                        mObj.optDouble("armsCm").takeIf { !it.isNaN() && it > 0.0 }?.coerceIn(15.0, 80.0)
+                    } else null
+                    if (weightKg == null && heightCm == null && bf == null && waist == null && chest == null && arms == null) {
+                        continue
+                    }
+                    parsedMeasurements += BodyMeasurementEntity(
+                        recordedDateIso = dateIso,
+                        weightKg = weightKg,
+                        heightCm = heightCm,
+                        bodyFatPercent = bf,
+                        waistCm = waist,
+                        chestCm = chest,
+                        armsCm = arms,
+                        notes = mObj.optString("notes", "").take(180),
+                        recordedAtMillis = mObj.optLong("recordedAtMillis", nowMillis).coerceAtLeast(1L),
+                        isSampleData = false,
+                    )
+                }
+            }
+
+            if (
+                parsedPlans.isEmpty() &&
+                parsedSessions.isEmpty() &&
+                customExercises.isEmpty() &&
+                customMuscles.isEmpty() &&
+                parsedMeasurements.isEmpty()
+            ) {
+                throw IllegalArgumentException("Backup JSON contains no restorable plans, sessions, measurements, or custom exercises.")
             }
 
             ParsedBackup(
                 displayName = displayName,
                 preferredUnit = preferredUnit,
+                trainingFrequency = trainingFrequency,
+                trainingGoal = trainingGoal,
+                experienceLevel = experienceLevel,
+                equipmentPreference = equipmentPreference,
                 customMuscleGroups = customMuscles,
                 customExercises = customExercises,
                 plans = parsedPlans,
                 weeklyOverrides = parsedOverrides,
                 sessions = parsedSessions,
+                bodyMeasurements = parsedMeasurements,
             )
         }
     }

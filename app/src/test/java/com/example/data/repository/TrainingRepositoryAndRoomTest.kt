@@ -383,9 +383,9 @@ class TrainingRepositoryAndRoomTest {
         val day1After = repository.dashboardDataFlow.first().activePlan!!.days.first { it.dayOfWeek == 1 }
         assertEquals(originalPlanExNames, day1After.exercises.map { it.name })
 
-        // Verify local JSON export produces structured v5 snapshot
+        // Verify local JSON export produces structured v6 snapshot
         val json = repository.exportLocalBackupJson()
-        assertTrue(json.contains("\"schemaVersion\": 5"))
+        assertTrue(json.contains("\"schemaVersion\": 6"))
         assertTrue(json.contains("BLOCK 01"))
     }
 

@@ -391,9 +391,9 @@ fun AuthScreen(
                         )
                         Text(
                             text = when (activeMode) {
-                                AuthMode.SIGN_UP -> "Create your private offline-first athletic vault with Gmail and password."
-                                AuthMode.SIGN_IN -> "Sign in to access your anatomical splits, live logger, and progression telemetry."
-                                AuthMode.RECOVERY -> "Verify your Gmail and recovery phrase to set a fresh password offline."
+                                AuthMode.SIGN_UP -> "Local offline account stored on this device (not Google Sign-In). Or tap Local Guest below."
+                                AuthMode.SIGN_IN -> "Local offline sign-in on this device (not Google Sign-In). Your plans & history stay private."
+                                AuthMode.RECOVERY -> "Verify your local email and recovery phrase to reset your offline password."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.secondaryText,
