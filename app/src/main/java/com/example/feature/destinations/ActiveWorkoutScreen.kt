@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
@@ -71,8 +72,11 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -81,6 +85,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -121,6 +127,7 @@ import com.example.core.designsystem.TrainingPrimaryButton
 import com.example.core.designsystem.TrainingSecondaryButton
 import com.example.core.designsystem.TrainingTactileIconButton
 import com.example.core.designsystem.pressableScale
+import com.example.core.prefs.LoggingPreferences
 import com.example.data.local.ExerciseLoadType
 import com.example.data.local.SessionStatus
 import com.example.data.local.SetType
@@ -187,6 +194,8 @@ fun ActiveWorkoutScreen(
     var elapsedSessionSeconds by remember(sessionId) { mutableLongStateOf(0L) }
     var resumedBannerDismissed by remember(sessionId) { mutableStateOf(false) }
     var resumedInitialSetsCount by remember(sessionId) { mutableIntStateOf(-1) }
+    var timerPrefAnswered by remember { mutableStateOf(LoggingPreferences.hasAnsweredTimerPreference(context)) }
+    var loggingTimerEnabled by remember { mutableStateOf(LoggingPreferences.isLoggingTimerEnabled(context)) }
 
     LaunchedEffect(session?.id, session?.totalCompletedSets) {
         val loaded = session ?: return@LaunchedEffect
@@ -556,7 +565,8 @@ fun ActiveWorkoutScreen(
                 .widthIn(max = 840.dp)
                 .fillMaxSize(),
         ) {
-            // Editorial live session top bar with live elapsed clock + 1-tap Finish button
+            // Single clean top bar: Back | Title + Clock/Sets | Timer Menu | Finish
+            var showTimerMenu by remember { mutableStateOf(false) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -574,51 +584,164 @@ fun ActiveWorkoutScreen(
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        PulsingStatusDot(
-                            color = colors.accent,
-                            dotSize = 6.dp,
-                            pulseScale = 2.1f,
-                        )
-                        Text(
-                            text = "${stringResource(R.string.active_workout_title)} · ${formatElapsedClock(elapsedSessionSeconds)}",
-                            style = TrainingMonoStyles.microCaption,
-                            color = colors.accent,
-                            maxLines = 1,
-                            modifier = Modifier.testTag("active_workout_elapsed_clock"),
-                        )
-                    }
                     Text(
                         text = currentSession.title.uppercase(),
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         color = colors.primaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (loggingTimerEnabled) {
+                            PulsingStatusDot(
+                                color = colors.accent,
+                                dotSize = 5.dp,
+                                pulseScale = 2.0f,
+                            )
+                            Text(
+                                text = formatElapsedClock(elapsedSessionSeconds),
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.accent,
+                                maxLines = 1,
+                                modifier = Modifier.testTag("active_workout_elapsed_clock"),
+                            )
+                            Text(
+                                text = "·",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.mutedText,
+                            )
+                        }
+                        Text(
+                            text = "${currentSession.totalCompletedSets} SETS",
+                            style = TrainingMonoStyles.microCaption,
+                            color = if (loggingTimerEnabled) colors.secondaryText else colors.accent,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("active_workout_total_sets"),
+                        )
+                        Text(
+                            text = "· ${currentSession.completedExercisesCount}/${currentSession.totalPlannedExercises}",
+                            style = TrainingMonoStyles.microCaption,
+                            color = colors.mutedText,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("active_workout_progress_badge"),
+                        )
+                    }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(colors.elevatedSurface)
-                            .border(1.dp, colors.divider, RoundedCornerShape(50))
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                            .testTag("active_workout_progress_badge"),
-                    ) {
-                        Text(
-                            text = "${currentSession.completedExercisesCount}/${currentSession.totalPlannedExercises}",
-                            style = TrainingMonoStyles.microCaption,
-                            color = colors.secondaryText,
+                    Box {
+                        TrainingTactileIconButton(
+                            icon = Icons.Filled.Timer,
+                            contentDescription = "Rest timer options",
+                            containerColor = when {
+                                restSecondsRemaining > 0 -> colors.accentSubtle
+                                loggingTimerEnabled -> colors.elevatedSurface
+                                else -> colors.secondarySurface
+                            },
+                            iconTint = when {
+                                restSecondsRemaining > 0 -> colors.accent
+                                loggingTimerEnabled -> colors.primaryText
+                                else -> colors.mutedText
+                            },
+                            buttonSize = 38.dp,
+                            iconSize = 18.dp,
+                            showBorder = true,
+                            onClick = { showTimerMenu = true },
+                            modifier = Modifier.testTag("active_workout_timer_menu_button"),
                         )
+                        DropdownMenu(
+                            expanded = showTimerMenu,
+                            onDismissRequest = { showTimerMenu = false },
+                            containerColor = colors.elevatedSurface,
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (loggingTimerEnabled) "Logging Timers: ON (Turn Off)" else "Logging Timers: OFF (Turn On)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (loggingTimerEnabled) colors.accent else colors.primaryText,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (loggingTimerEnabled) Icons.Filled.CheckCircle else Icons.Filled.Timer,
+                                        contentDescription = null,
+                                        tint = if (loggingTimerEnabled) colors.accent else colors.secondaryText,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showTimerMenu = false
+                                    val nextEnabled = !loggingTimerEnabled
+                                    loggingTimerEnabled = nextEnabled
+                                    timerPrefAnswered = true
+                                    LoggingPreferences.setLoggingTimerPreference(context, nextEnabled)
+                                    if (!nextEnabled) {
+                                        restSecondsRemaining = 0
+                                        restCompleteFlash = false
+                                    }
+                                },
+                                modifier = Modifier.testTag("active_workout_toggle_timers"),
+                            )
+                            listOf(60, 90, 120, 180).forEach { sec ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Start ${sec}s Rest",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.primaryText,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Timer,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showTimerMenu = false
+                                        restCompleteFlash = false
+                                        restPaused = false
+                                        restSecondsTotal = sec
+                                        restSecondsRemaining = sec
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (restAlertSoundEnabled) "Mute Rest Chime" else "Enable Rest Chime",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.secondaryText,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (restAlertSoundEnabled) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = null,
+                                        tint = colors.secondaryText,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showTimerMenu = false
+                                    restAlertSoundEnabled = !restAlertSoundEnabled
+                                },
+                                modifier = Modifier.testTag("active_workout_sound_toggle"),
+                            )
+                        }
                     }
 
                     val topFinishHaptic = LocalHapticFeedback.current
@@ -626,7 +749,7 @@ fun ActiveWorkoutScreen(
                         color = colors.accent,
                         shape = RoundedCornerShape(50),
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
+                            .defaultMinSize(minHeight = 38.dp)
                             .clip(RoundedCornerShape(50))
                             .clickable {
                                 topFinishHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -648,135 +771,76 @@ fun ActiveWorkoutScreen(
                 }
             }
 
-            // Prominent non-blocking Rest Timer bar with linear progress
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.secondarySurface.copy(alpha = 0.78f)),
-            ) {
-                Row(
+            // Show slim rest progress bar ONLY when resting or right after rest finishes (hidden when idle!)
+            if (restSecondsRemaining > 0 || restCompleteFlash) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .background(colors.secondarySurface.copy(alpha = 0.85f)),
                 ) {
-                    if (restSecondsRemaining > 0) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Timer,
-                                contentDescription = "Rest timer active",
-                                tint = colors.accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "REST ${formatElapsedClock(restSecondsRemaining.toLong())}",
-                                style = TrainingMonoStyles.telemetrySmall,
-                                color = colors.accent,
-                                maxLines = 1,
-                                modifier = Modifier.testTag("active_workout_rest_countdown"),
-                            )
-                            Text(
-                                text = "· CONTROLS BELOW",
-                                style = TrainingMonoStyles.microCaption,
-                                color = colors.mutedText,
-                                maxLines = 1,
-                            )
-                        }
-                    } else if (restCompleteFlash) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = "Rest complete",
-                                tint = colors.accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "REST COMPLETE · NEXT SET",
-                                style = TrainingMonoStyles.telemetrySmall,
-                                color = colors.accent,
-                                maxLines = 1,
-                                modifier = Modifier.testTag("active_workout_rest_done_banner"),
-                            )
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Timer,
-                                contentDescription = "Start rest timer",
-                                tint = colors.mutedText,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            RestQuickPill(label = "60S", onClick = { restCompleteFlash = false; restSecondsTotal = 60; restSecondsRemaining = 60 })
-                            RestQuickPill(label = "90S", onClick = { restCompleteFlash = false; restSecondsTotal = 90; restSecondsRemaining = 90 })
-                            RestQuickPill(label = "120S", onClick = { restCompleteFlash = false; restSecondsTotal = 120; restSecondsRemaining = 120 })
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    TrainingTactileIconButton(
-                        icon = if (restAlertSoundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                        contentDescription = if (restAlertSoundEnabled) "Mute rest finish chime" else "Enable rest finish chime",
-                        containerColor = colors.elevatedSurface.copy(alpha = 0.85f),
-                        iconTint = if (restAlertSoundEnabled) colors.accent else colors.mutedText,
-                        buttonSize = 34.dp,
-                        iconSize = 16.dp,
-                        showBorder = true,
-                        onClick = { restAlertSoundEnabled = !restAlertSoundEnabled },
-                        modifier = Modifier.testTag("active_workout_sound_toggle"),
-                    )
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Text(
-                        text = "${currentSession.totalCompletedSets} SETS",
-                        style = TrainingMonoStyles.telemetrySmall,
-                        color = colors.primaryText,
-                        maxLines = 1,
-                        modifier = Modifier.testTag("active_workout_total_sets"),
-                    )
-                }
-
-                if (restSecondsRemaining > 0) {
-                    val progress = (restSecondsRemaining.toFloat() / restSecondsTotal.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        color = colors.accent,
-                        trackColor = colors.elevatedSurface,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp),
-                    )
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        if (restSecondsRemaining > 0) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Timer,
+                                    contentDescription = "Rest timer active",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "REST ${formatElapsedClock(restSecondsRemaining.toLong())}",
+                                    style = TrainingMonoStyles.telemetrySmall,
+                                    color = colors.accent,
+                                    modifier = Modifier.testTag("active_workout_rest_countdown"),
+                                )
+                            }
+                            Text(
+                                text = "CONTROLS AT BOTTOM",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.mutedText,
+                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Rest complete",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "REST COMPLETE · NEXT SET",
+                                    style = TrainingMonoStyles.telemetrySmall,
+                                    color = colors.accent,
+                                    modifier = Modifier.testTag("active_workout_rest_done_banner"),
+                                )
+                            }
+                        }
+                    }
+                    if (restSecondsRemaining > 0) {
+                        val progress = (restSecondsRemaining.toFloat() / restSecondsTotal.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = colors.accent,
+                            trackColor = colors.elevatedSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp),
+                        )
+                    }
                 }
             }
-
-            EditorialDivider()
-
-            // Live Step-by-Step Coach Bar: always tells the lifter exactly what to do right now
-            ActiveWorkoutLiveCoachBar(
-                exercises = currentSession.exerciseSnapshots,
-                currentExerciseIndex = currentSession.currentExerciseIndex,
-                restSecondsRemaining = restSecondsRemaining,
-                onAdvanceToExercise = { targetIndex ->
-                    scope.launch {
-                        repository.updateCurrentExerciseIndex(currentSession.id, targetIndex)
-                    }
-                },
-                onFinishWorkout = triggerFinishSession,
-            )
 
             EditorialDivider()
 
@@ -822,6 +886,117 @@ fun ActiveWorkoutScreen(
                                 }
                                 TextButton(onClick = { resumedBannerDismissed = true }) {
                                     Text("DISMISS", style = TrainingMonoStyles.microCaption, color = colors.accent)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!timerPrefAnswered) {
+                    item(key = "logging_timer_pref_prompt") {
+                        Surface(
+                            color = colors.secondarySurface,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.5.dp, colors.accent.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .testTag("logging_timer_pref_prompt"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.accentSubtle)
+                                            .border(1.5.dp, colors.accent, CircleShape),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Timer,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "TRACK TIME WHILE LOGGING?",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.primaryText,
+                                        )
+                                        Text(
+                                            text = "Show workout clock & auto rest countdown after sets? Change anytime in the Timer icon.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.secondaryText,
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        color = colors.accentSubtle,
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.5.dp, colors.accent),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 40.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable {
+                                                loggingTimerEnabled = true
+                                                timerPrefAnswered = true
+                                                LoggingPreferences.setLoggingTimerPreference(context, true)
+                                            }
+                                            .testTag("logging_timer_pref_yes"),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        ) {
+                                            Text(
+                                                text = "YES · USE TIMERS",
+                                                style = TrainingMonoStyles.microCaption,
+                                                color = colors.accent,
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = colors.elevatedSurface,
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.5.dp, colors.divider),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 40.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable {
+                                                loggingTimerEnabled = false
+                                                timerPrefAnswered = true
+                                                restSecondsRemaining = 0
+                                                restCompleteFlash = false
+                                                LoggingPreferences.setLoggingTimerPreference(context, false)
+                                            }
+                                            .testTag("logging_timer_pref_no"),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        ) {
+                                            Text(
+                                                text = "NO · JUST LOG",
+                                                style = TrainingMonoStyles.microCaption,
+                                                color = colors.primaryText,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -906,11 +1081,13 @@ fun ActiveWorkoutScreen(
                             }
                         },
                         onLogSetInstant = { reps, weight, unit, markPr, setType, rpe, drops ->
-                            // Instantaneous zero-delay Room persistence + auto-seed non-blocking rest timer
-                            restCompleteFlash = false
-                            restPaused = false
-                            restSecondsTotal = exercise.restSeconds.coerceIn(30, 300)
-                            restSecondsRemaining = restSecondsTotal
+                            // Instantaneous zero-delay Room persistence + optional auto rest timer
+                            if (loggingTimerEnabled) {
+                                restCompleteFlash = false
+                                restPaused = false
+                                restSecondsTotal = exercise.restSeconds.coerceIn(30, 300)
+                                restSecondsRemaining = restSecondsTotal
+                            }
                             scope.launch {
                                 if (drops.isNotEmpty()) {
                                     repository.logSetWithDrops(
@@ -967,7 +1144,6 @@ fun ActiveWorkoutScreen(
                         },
                         onRequestReplace = { replacingSnapshot = exercise },
                     )
-                    EditorialDivider(modifier = Modifier.padding(horizontal = 20.dp))
                 }
 
                 item(key = "active_add_mid_workout") {
@@ -1294,332 +1470,326 @@ private fun ActiveExerciseLadderRow(
     }
     val ordinalLabel = String.format(Locale.US, "%02d", index + 1)
     val interactionSource = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
+    val reducedMotion = TrainingTheme.reducedMotion
+    var showExerciseMenu by remember(exercise.id) { mutableStateOf(false) }
+    var showFullFormDialog by remember(exercise.id) { mutableStateOf(false) }
+    var showTagDrawer by remember(exercise.id) { mutableStateOf(false) }
 
-    Row(
+    val catalogDef = remember(exercise.catalogExerciseId, exercise.exerciseName) {
+        exercise.catalogExerciseId?.let { ExerciseReferenceCatalog.findPresetById(it) }
+            ?: ExerciseReferenceCatalog.findPresetByName(exercise.exerciseName)
+    }
+    val demoPose = remember(catalogDef, exercise.muscleGroup) {
+        catalogDef?.animationPose ?: ExerciseReferenceCatalog.defaultPoseForMuscle(exercise.muscleGroup)
+    }
+
+    // Full-screen stickman form guide when the athlete taps the preview thumbnail
+    if (showFullFormDialog) {
+        FullScreenExerciseFormDialog(
+            exerciseName = exercise.exerciseName,
+            muscleGroup = exercise.muscleGroup,
+            pose = demoPose,
+            cues = catalogDef?.executionSteps.orEmpty(),
+            breathing = catalogDef?.breathingGuidance.orEmpty(),
+            onDismiss = { showFullFormDialog = false },
+        )
+    }
+
+    val cardBorderColor by animateColorAsState(
+        targetValue = when {
+            exercise.isSkipped -> colors.divider.copy(alpha = 0.5f)
+            isCurrent -> colors.accent
+            isTargetMet -> colors.recoveryGreen.copy(alpha = 0.7f)
+            else -> colors.divider.copy(alpha = 0.7f)
+        },
+        animationSpec = TrainingMotion.microTween(reducedMotion),
+        label = "active_ex_border_$index",
+    )
+    val cardContainerColor by animateColorAsState(
+        targetValue = when {
+            exercise.isSkipped -> colors.background
+            isCurrent -> colors.secondarySurface
+            isTargetMet -> colors.secondarySurface.copy(alpha = 0.55f)
+            else -> colors.background
+        },
+        animationSpec = TrainingMotion.microTween(reducedMotion),
+        label = "active_ex_bg_$index",
+    )
+
+    Surface(
+        color = cardContainerColor,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(if (isCurrent || isTargetMet) 1.5.dp else 1.dp, cardBorderColor),
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .alpha(if (exercise.isSkipped) 0.58f else if (isCurrent) 1f else 0.86f)
-            .background(if (isCurrent && !exercise.isSkipped) colors.secondarySurface.copy(alpha = 0.58f) else Color.Transparent)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .alpha(if (exercise.isSkipped) 0.58f else 1f)
+            .clip(RoundedCornerShape(18.dp))
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
                 onClick = onSelectExercise,
             )
-            .padding(horizontal = 16.dp, vertical = if (isCurrent) 10.dp else 12.dp)
             .testTag("active_exercise_panel_$index"),
     ) {
-        // 3dp vertical editorial accent rail
-        Box(
+        Column(
             modifier = Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(2.dp))
-                .background(
-                    when {
-                        exercise.isSkipped -> colors.mutedText
-                        isCurrent -> colors.accent
-                        isTargetMet -> colors.recoveryGreen
-                        else -> colors.divider
-                    },
-                ),
-        )
-
-        Spacer(modifier = Modifier.width(14.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            // Focused Exercise Header: Circular Step Badge + Name/Target + Circular FORM Pill + Counter + Overflow
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        text = ordinalLabel,
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = if (isCurrent && !exercise.isSkipped) colors.accent else colors.mutedText,
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${exercise.muscleGroup.uppercase()}  ·  TARGET ${exercise.targetSets}×${exercise.targetReps}  ·  ${exercise.restSeconds}S",
-                            style = TrainingMonoStyles.microCaption,
-                            color = if (isCurrent && !exercise.isSkipped) colors.accent else colors.secondaryText,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = exercise.exerciseName.uppercase(),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = colors.primaryText,
-                        )
-                        if (previousBenchmark != null) {
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = previousBenchmark.label,
-                                style = TrainingMonoStyles.microCaption,
-                                color = colors.recoveryGreen,
-                                modifier = Modifier.testTag("previous_perf_badge_$index"),
-                            )
-                            if (isCurrent && previousBenchmark.previousSessionSetLines.size > 1) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "PREVIOUS SESSION: ${previousBenchmark.previousSessionSetLines.joinToString("  ·  ")}",
-                                    style = TrainingMonoStyles.microCaption,
-                                    color = colors.secondaryText,
-                                    modifier = Modifier.testTag("previous_session_sets_$index"),
-                                )
-                            }
-                        }
-                        if (!isCurrent && !exercise.isSkipped) {
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = if (exercise.completedSets.isNotEmpty()) {
-                                    val dropSuffix = if (exercise.dropSetCount > 0) " · ${exercise.dropSetCount} drop${if (exercise.dropSetCount == 1) "" else "s"}" else ""
-                                    "${exercise.primarySetCount} sets logged$dropSuffix · Tap to open"
-                                } else {
-                                    "Tap to focus & log sets"
-                                },
-                                style = TrainingMonoStyles.microCaption,
-                                color = colors.mutedText,
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                EditorialStatusTag(
-                    label = if (exercise.isSkipped) "SKIPPED" else "${exercise.primarySetCount}/${exercise.targetSets}",
-                    containerColor = when {
-                        exercise.isSkipped -> colors.elevatedSurface
-                        isTargetMet -> colors.accent
-                        else -> colors.elevatedSurface
-                    },
-                    contentColor = when {
-                        exercise.isSkipped -> colors.mutedText
-                        isTargetMet -> colors.onAccent
-                        else -> colors.primaryText
-                    },
-                )
-            }
-
-            // Collapse non-focused exercises cleanly (like Hevy/Strong) so scrolling between sets is effortless!
-            if (!isCurrent) return@Column
-
-            // Mid-workout Replace & Skip / Restore controls (sweaty-hand 42dp touch targets)
-            Spacer(modifier = Modifier.height(8.dp))
-            val haptic = LocalHapticFeedback.current
-            val reducedMotion = TrainingTheme.reducedMotion
-            val replaceInteraction = remember { MutableInteractionSource() }
-            val skipInteraction = remember { MutableInteractionSource() }
-            val skipBg by animateColorAsState(
-                targetValue = if (exercise.isSkipped) colors.accentSubtle else colors.elevatedSurface,
-                animationSpec = TrainingMotion.microTween(reducedMotion),
-                label = "skip_pill_bg",
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                exercise.isSkipped -> colors.elevatedSurface
+                                isTargetMet -> colors.recoveryGreen
+                                isCurrent -> colors.accent
+                                else -> colors.elevatedSurface
+                            },
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            color = when {
+                                exercise.isSkipped -> colors.divider
+                                isTargetMet -> colors.recoveryGreen
+                                isCurrent -> colors.accent
+                                else -> colors.divider
+                            },
+                            shape = CircleShape,
+                        ),
+                ) {
+                    if (isTargetMet && !exercise.isSkipped) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Exercise target complete",
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Text(
+                            text = ordinalLabel,
+                            style = TrainingMonoStyles.microCaption,
+                            color = if (isCurrent && !exercise.isSkipped) colors.onAccent else colors.primaryText,
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = exercise.exerciseName.uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.primaryText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = buildString {
+                            append(exercise.muscleGroup.uppercase())
+                            append(" · ${exercise.targetSets}×${exercise.targetReps}")
+                            if (previousBenchmark != null && !isCurrent) {
+                                append(" · ${previousBenchmark.label}")
+                            }
+                        },
+                        style = TrainingMonoStyles.microCaption,
+                        color = if (isCurrent && !exercise.isSkipped) colors.accent else colors.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isCurrent && previousBenchmark != null) {
+                        Text(
+                            text = previousBenchmark.label,
+                            style = TrainingMonoStyles.microCaption,
+                            color = colors.recoveryGreen,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("previous_perf_badge_$index"),
+                        )
+                    }
+                }
+
+                if (isCurrent && !exercise.isSkipped) {
                     Surface(
-                        color = colors.elevatedSurface,
-                        shape = RoundedCornerShape(10.dp),
+                        color = colors.accentSubtle,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.5.dp, colors.accent),
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .pressableScale(replaceInteraction, pressedScale = 0.90f, pressDepthDp = 1.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(
-                                interactionSource = replaceInteraction,
-                                indication = LocalIndication.current,
+                            .defaultMinSize(minHeight = 36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showFullFormDialog = true
+                            }
+                            .testTag("active_exercise_demo_$index"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Open full form animation for ${exercise.exerciseName}",
+                                tint = colors.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "FORM",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.accent,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = when {
+                        exercise.isSkipped -> colors.elevatedSurface
+                        isTargetMet -> colors.recoveryGreen
+                        isCurrent -> colors.accentSubtle
+                        else -> colors.elevatedSurface
+                    },
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = when {
+                            exercise.isSkipped -> colors.divider
+                            isTargetMet -> colors.recoveryGreen
+                            isCurrent -> colors.accent.copy(alpha = 0.65f)
+                            else -> colors.divider
+                        },
+                    ),
+                ) {
+                    Text(
+                        text = if (exercise.isSkipped) "SKIP" else "${exercise.primarySetCount}/${exercise.targetSets}",
+                        style = TrainingMonoStyles.microCaption,
+                        color = when {
+                            exercise.isSkipped -> colors.mutedText
+                            isTargetMet -> colors.onAccent
+                            isCurrent -> colors.accent
+                            else -> colors.primaryText
+                        },
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                }
+
+                if (isCurrent) {
+                    Box {
+                        TrainingTactileIconButton(
+                            icon = Icons.Filled.MoreVert,
+                            contentDescription = "Exercise options for ${exercise.exerciseName}",
+                            containerColor = colors.elevatedSurface,
+                            iconTint = colors.secondaryText,
+                            buttonSize = 36.dp,
+                            iconSize = 18.dp,
+                            showBorder = false,
+                            onClick = { showExerciseMenu = true },
+                            modifier = Modifier.testTag("active_exercise_more_$index"),
+                        )
+                        DropdownMenu(
+                            expanded = showExerciseMenu,
+                            onDismissRequest = { showExerciseMenu = false },
+                            containerColor = colors.elevatedSurface,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Full Form Guide", style = MaterialTheme.typography.bodyMedium, color = colors.primaryText) },
+                                leadingIcon = { Icon(Icons.Filled.PlayArrow, null, tint = colors.accent, modifier = Modifier.size(18.dp)) },
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showExerciseMenu = false
+                                    showFullFormDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Swap Exercise", style = MaterialTheme.typography.bodyMedium, color = colors.primaryText) },
+                                leadingIcon = { Icon(Icons.Filled.SwapHoriz, null, tint = colors.secondaryText, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showExerciseMenu = false
                                     onRequestReplace()
                                 },
+                                modifier = Modifier.testTag("replace_exercise_button_$index"),
                             )
-                            .testTag("replace_exercise_button_$index"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.SwapHoriz,
-                                contentDescription = "Replace ${exercise.exerciseName}",
-                                tint = colors.secondaryText,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "REPLACE",
-                                style = TrainingMonoStyles.microCaption,
-                                color = colors.secondaryText,
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color = skipBg,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .pressableScale(skipInteraction, pressedScale = 0.90f, pressDepthDp = 1.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(
-                                interactionSource = skipInteraction,
-                                indication = LocalIndication.current,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleSkip(!exercise.isSkipped)
-                                },
-                            )
-                            .testTag("skip_exercise_button_$index"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (exercise.isSkipped) Icons.AutoMirrored.Filled.Undo else Icons.Filled.SkipNext,
-                                contentDescription = if (exercise.isSkipped) "Restore ${exercise.exerciseName}" else "Skip ${exercise.exerciseName}",
-                                tint = if (exercise.isSkipped) colors.accent else colors.secondaryText,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = if (exercise.isSkipped) "RESTORE" else "SKIP",
-                                style = TrainingMonoStyles.microCaption,
-                                color = if (exercise.isSkipped) colors.accent else colors.secondaryText,
-                            )
-                        }
-                    }
-                }
-
-                // Inline KG (default) / LBS unit switcher for external load logging
-                if (isExternal && !exercise.isSkipped) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.elevatedSurface)
-                            .border(1.dp, colors.divider, RoundedCornerShape(10.dp))
-                            .padding(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        WeightUnit.entries.forEach { unit ->
-                            val isSelected = selectedUnit == unit
-                            val unitInteraction = remember { MutableInteractionSource() }
-                            val pillBg by animateColorAsState(
-                                targetValue = if (isSelected) colors.accent else colors.elevatedSurface,
-                                animationSpec = TrainingMotion.microTween(reducedMotion),
-                                label = "log_unit_bg_${index}_${unit.name}",
-                            )
-                            val pillText by animateColorAsState(
-                                targetValue = if (isSelected) colors.onAccent else colors.secondaryText,
-                                animationSpec = TrainingMotion.microTween(reducedMotion),
-                                label = "log_unit_text_${index}_${unit.name}",
-                            )
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 38.dp, minHeight = 30.dp)
-                                    .pressableScale(unitInteraction, pressedScale = 0.88f, pressDepthDp = 1.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(pillBg)
-                                    .clickable(
-                                        interactionSource = unitInteraction,
-                                        indication = LocalIndication.current,
-                                        onClick = {
-                                            if (selectedUnit != unit) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                val currentVal = weightInput.toDoubleOrNull()
-                                                if (currentVal != null && currentVal > 0.0) {
-                                                    val converted = if (unit == WeightUnit.LB) {
-                                                        ((currentVal * 2.20462262) * 2.0).roundToInt() / 2.0
-                                                    } else {
-                                                        ((currentVal * 0.45359237) * 2.0).roundToInt() / 2.0
-                                                    }
-                                                    weightInput = formatWeightTrimmed(converted)
-                                                }
-                                                selectedUnit = unit
+                            if (isExternal && !exercise.isSkipped) {
+                                val nextUnit = if (selectedUnit == WeightUnit.KG) WeightUnit.LB else WeightUnit.KG
+                                DropdownMenuItem(
+                                    text = { Text("Switch to ${nextUnit.label}", style = MaterialTheme.typography.bodyMedium, color = colors.primaryText) },
+                                    leadingIcon = { Icon(Icons.Filled.FitnessCenter, null, tint = colors.secondaryText, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showExerciseMenu = false
+                                        val currentVal = weightInput.toDoubleOrNull()
+                                        if (currentVal != null && currentVal > 0.0) {
+                                            val converted = if (nextUnit == WeightUnit.LB) {
+                                                ((currentVal * 2.20462262) * 2.0).roundToInt() / 2.0
+                                            } else {
+                                                ((currentVal * 0.45359237) * 2.0).roundToInt() / 2.0
                                             }
-                                        },
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .testTag("log_unit_${unit.name.lowercase()}_$index"),
-                            ) {
-                                Text(
-                                    text = unit.label,
-                                    style = TrainingMonoStyles.microCaption,
-                                    color = pillText,
+                                            weightInput = formatWeightTrimmed(converted)
+                                        }
+                                        selectedUnit = nextUnit
+                                    },
+                                    modifier = Modifier.testTag("log_unit_${nextUnit.name.lowercase()}_$index"),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Plate Calculator", style = MaterialTheme.typography.bodyMedium, color = colors.primaryText) },
+                                    leadingIcon = { Icon(Icons.Filled.FitnessCenter, null, tint = colors.accent, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showExerciseMenu = false
+                                        showPlateCalculator = true
+                                    },
+                                    modifier = Modifier.testTag("active_plate_calc_${exercise.id}"),
                                 )
                             }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (exercise.isSkipped) "Restore Exercise" else "Skip Exercise",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (exercise.isSkipped) colors.accent else colors.warning,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (exercise.isSkipped) Icons.AutoMirrored.Filled.Undo else Icons.Filled.SkipNext,
+                                        contentDescription = null,
+                                        tint = if (exercise.isSkipped) colors.accent else colors.warning,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showExerciseMenu = false
+                                    onToggleSkip(!exercise.isSkipped)
+                                },
+                                modifier = Modifier.testTag("skip_exercise_button_$index"),
+                            )
                         }
                     }
                 }
             }
 
-            if (exercise.isSkipped) return@Column
+            // Collapse non-focused exercises cleanly so the focused lift owns the screen
+            if (!isCurrent) return@Column
 
-            // Inline looping anatomical exercise demonstration for the focused exercise
-            if (isCurrent) {
-                var demoPlaying by remember(exercise.id) { mutableStateOf(true) }
-                val demoPose = remember(exercise.catalogExerciseId, exercise.exerciseName, exercise.muscleGroup) {
-                    exercise.catalogExerciseId?.let { ExerciseReferenceCatalog.findPresetById(it)?.animationPose }
-                        ?: ExerciseReferenceCatalog.findPresetByName(exercise.exerciseName)?.animationPose
-                        ?: ExerciseReferenceCatalog.defaultPoseForMuscle(exercise.muscleGroup)
-                }
-                Spacer(modifier = Modifier.height(5.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
-                        .clickable { demoPlaying = !demoPlaying }
-                        .testTag("active_exercise_demo_$index"),
+            if (exercise.isSkipped) {
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(
+                    onClick = { onToggleSkip(false) },
+                    modifier = Modifier.testTag("skip_restore_inline_$index"),
                 ) {
-                    AnatomicalExerciseAnimationCanvas(
-                        pose = demoPose,
-                        exerciseName = exercise.exerciseName,
-                        isPlaying = demoPlaying,
-                        showPhaseLabel = true,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    Surface(
-                        color = colors.background.copy(alpha = 0.82f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, colors.divider),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (demoPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (demoPlaying) "Pause demonstration" else "Play demonstration",
-                                tint = colors.accent,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = if (demoPlaying) "FORM GUIDE" else "PAUSED",
-                                style = TrainingMonoStyles.microCaption,
-                                color = colors.secondaryText,
-                            )
-                        }
-                    }
+                    Text("RESTORE EXERCISE", style = TrainingMonoStyles.microCaption, color = colors.accent)
                 }
+                return@Column
             }
 
-            // Alpha Progression / RP style Auto-Progression Target Banner directly above set logging inputs
-            if (!exercise.isSkipped && progressionTarget != null) {
+            // Slim 1-line Auto-Progression Target chip (replaces bulky 3-line banner)
+            if (progressionTarget != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 val isTargetApplied = remember(weightInput, repsInput, selectedUnit, progressionTarget, isExternal) {
                     val repsMatch = repsInput.toIntOrNull() == progressionTarget.suggestedReps
@@ -1631,11 +1801,11 @@ private fun ActiveExerciseLadderRow(
                     repsMatch && weightMatch
                 }
                 Surface(
-                    color = if (isTargetApplied) colors.recoveryGreen.copy(alpha = 0.14f) else colors.accentSubtle,
-                    shape = RoundedCornerShape(12.dp),
+                    color = if (isTargetApplied) colors.recoveryGreen.copy(alpha = 0.12f) else colors.accentSubtle,
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (isTargetApplied) colors.recoveryGreen.copy(alpha = 0.55f) else colors.accent.copy(alpha = 0.55f),
+                        if (isTargetApplied) colors.recoveryGreen.copy(alpha = 0.45f) else colors.accent.copy(alpha = 0.45f),
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1645,38 +1815,25 @@ private fun ActiveExerciseLadderRow(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(
+                        Text(
+                            text = "TARGET · ${progressionTarget.targetDisplay}",
+                            style = TrainingMonoStyles.microCaption,
+                            color = if (isTargetApplied) colors.recoveryGreen else colors.primaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "TODAY'S TARGET · ${progressionTarget.badge.label}",
-                                style = TrainingMonoStyles.microCaption,
-                                color = if (isTargetApplied) colors.recoveryGreen else colors.accent,
-                            )
-                            Text(
-                                text = progressionTarget.targetDisplay,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.primaryText,
-                            )
-                            Text(
-                                text = progressionTarget.rationale,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.secondaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Surface(
                             color = if (isTargetApplied) colors.recoveryGreen else colors.accent,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 72.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .defaultMinSize(minWidth = 64.dp, minHeight = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     selectedUnit = progressionTarget.unit
@@ -1689,10 +1846,10 @@ private fun ActiveExerciseLadderRow(
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Text(
-                                    text = if (isTargetApplied) "APPLIED ✓" else "APPLY",
+                                    text = if (isTargetApplied) "SET ✓" else "APPLY",
                                     style = TrainingMonoStyles.microCaption,
                                     color = colors.onAccent,
                                 )
@@ -1702,15 +1859,15 @@ private fun ActiveExerciseLadderRow(
                 }
             }
 
-            // Tabular completed set ledger with grouped Drop Set connectors + inline Edit & Delete
+            // Completed sets ledger (compact 1-line rows with grouped drop sets)
             if (exercise.completedSets.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(colors.secondarySurface)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     exercise.completedSets.forEach { set ->
@@ -1734,31 +1891,24 @@ private fun ActiveExerciseLadderRow(
                             ) {
                                 if (isDropRow) {
                                     Text(
-                                        text = "↳",
-                                        style = TrainingMonoStyles.telemetrySmall,
+                                        text = "↳ D${set.setNumber}",
+                                        style = TrainingMonoStyles.microCaption,
                                         color = colors.warning,
-                                        modifier = Modifier.width(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "D${set.setNumber}",
-                                        style = TrainingMonoStyles.telemetrySmall,
-                                        color = colors.warning,
-                                        modifier = Modifier.width(28.dp),
+                                        modifier = Modifier.width(42.dp),
                                     )
                                 } else {
                                     Icon(
                                         imageVector = Icons.Filled.CheckCircle,
                                         contentDescription = "Set ${set.setNumber} completed",
                                         tint = colors.recoveryGreen,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "S${set.setNumber}",
                                         style = TrainingMonoStyles.telemetrySmall,
                                         color = colors.accent,
-                                        modifier = Modifier.width(28.dp),
+                                        modifier = Modifier.width(26.dp),
                                     )
                                 }
                                 Text(
@@ -1785,16 +1935,16 @@ private fun ActiveExerciseLadderRow(
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 TrainingTactileIconButton(
                                     icon = Icons.Filled.Edit,
                                     contentDescription = "Edit set ${set.setNumber}",
-                                    containerColor = colors.background.copy(alpha = 0.35f),
+                                    containerColor = Color.Transparent,
                                     iconTint = colors.secondaryText,
                                     pressedTint = colors.accent,
-                                    buttonSize = 36.dp,
-                                    iconSize = 16.dp,
+                                    buttonSize = 34.dp,
+                                    iconSize = 15.dp,
                                     showBorder = false,
                                     onClick = { onEditSet(set) },
                                     modifier = Modifier.testTag("edit_logged_set_${set.id}"),
@@ -1802,11 +1952,11 @@ private fun ActiveExerciseLadderRow(
                                 TrainingTactileIconButton(
                                     icon = Icons.Filled.DeleteOutline,
                                     contentDescription = "Remove set ${set.setNumber}",
-                                    containerColor = colors.background.copy(alpha = 0.35f),
+                                    containerColor = Color.Transparent,
                                     iconTint = colors.mutedText,
                                     pressedTint = colors.warning,
-                                    buttonSize = 36.dp,
-                                    iconSize = 18.dp,
+                                    buttonSize = 34.dp,
+                                    iconSize = 16.dp,
                                     showBorder = false,
                                     onClick = { onDeleteSet(set.id) },
                                     modifier = Modifier.testTag("delete_logged_set_${set.id}"),
@@ -1815,7 +1965,7 @@ private fun ActiveExerciseLadderRow(
                         }
                     }
 
-                    // 1-tap attach drop directly onto the latest set (e.g., logged 12 kg × 8, dropped to 10 kg × 4)
+                    // 1-tap attach drop directly onto the latest set (e.g., 12 kg -> 10 kg)
                     if (isExternal) {
                         val latestSet = exercise.completedSets.last()
                         val latestSetNumber = latestSet.setNumber
@@ -1841,58 +1991,49 @@ private fun ActiveExerciseLadderRow(
                                 onCancel = { quickAttachDropOpen = false },
                             )
                         } else {
-                            Row(
+                            Surface(
+                                color = colors.warning.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.40f)),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 2.dp, bottom = 2.dp),
-                                horizontalArrangement = Arrangement.Start,
-                            ) {
-                                Surface(
-                                    color = colors.warning.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            val baseWeight = latestSet.weight?.let { w ->
-                                                if (latestSet.weightUnit == selectedUnit) w
-                                                else if (selectedUnit == WeightUnit.LB) w * 2.20462262
-                                                else w * 0.45359237
-                                            } ?: weightInput.toDoubleOrNull() ?: 12.0
-                                            quickAttachDropWeight = formatWeightTrimmed(suggestDropWeight(baseWeight, selectedUnit))
-                                            quickAttachDropReps = (exercise.targetReps - latestSetTotalReps).coerceAtLeast(4).toString()
-                                            quickAttachDropOpen = true
-                                        }
-                                        .testTag("attach_drop_button_$index"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = "↳ + DROP ON S$latestSetNumber",
-                                            style = TrainingMonoStyles.microCaption,
-                                            color = colors.warning,
-                                        )
+                                    .defaultMinSize(minHeight = 34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val baseWeight = latestSet.weight?.let { w ->
+                                            if (latestSet.weightUnit == selectedUnit) w
+                                            else if (selectedUnit == WeightUnit.LB) w * 2.20462262
+                                            else w * 0.45359237
+                                        } ?: weightInput.toDoubleOrNull() ?: 12.0
+                                        quickAttachDropWeight = formatWeightTrimmed(suggestDropWeight(baseWeight, selectedUnit))
+                                        quickAttachDropReps = (exercise.targetReps - latestSetTotalReps).coerceAtLeast(4).toString()
+                                        quickAttachDropOpen = true
                                     }
-                                }
+                                    .testTag("attach_drop_button_$index"),
+                            ) {
+                                Text(
+                                    text = "↳ + DROP ON S$latestSetNumber",
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.warning,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(5.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // 48dp+ one-handed gym stepper & numeric inputs
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Side-by-side Weight & Reps steppers on ONE spacious row (easy thumb reach, half the vertical height)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (isExternal) {
                     val weightStep = if (selectedUnit == WeightUnit.LB) 5.0 else 2.5
-                    GymStepperField(
-                        label = "LOAD (${selectedUnit.label})",
+                    CompactGymStepperCard(
+                        label = selectedUnit.label,
                         value = weightInput,
                         onValueChange = { weightInput = it },
                         onDecrement = {
@@ -1904,11 +2045,11 @@ private fun ActiveExerciseLadderRow(
                             weightInput = formatWeightTrimmed(current + weightStep)
                         },
                         keyboardType = KeyboardType.Decimal,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.weight(1f),
                     )
                 }
 
-                GymStepperField(
+                CompactGymStepperCard(
                     label = "REPS",
                     value = repsInput,
                     onValueChange = { repsInput = it },
@@ -1921,302 +2062,175 @@ private fun ActiveExerciseLadderRow(
                         repsInput = (current + 1).coerceAtMost(100).toString()
                     },
                     keyboardType = KeyboardType.Number,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                 )
+            }
 
-                // Compact intrinsic-safe Gym Tools Strip: Plate Calculator + Set Type + RPE
-                var showTagDrawer by remember(exercise.id) { mutableStateOf(false) }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (isExternal && dropStages.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                DropSetStagesEditor(
+                    exerciseIndex = index,
+                    mainWeightText = weightInput,
+                    mainRepsText = repsInput,
+                    unit = selectedUnit,
+                    stages = dropStages,
+                    onUpdateStage = { stageIdx, updated ->
+                        dropStages = dropStages.toMutableList().also { list ->
+                            if (stageIdx in list.indices) list[stageIdx] = updated
+                        }
+                    },
+                    onRemoveStage = { stageIdx ->
+                        dropStages = dropStages.toMutableList().also { list ->
+                            if (stageIdx in list.indices) list.removeAt(stageIdx)
+                        }
+                    },
+                    onAddAnotherDrop = {
+                        val prevW = dropStages.lastOrNull()?.weightText?.toDoubleOrNull()
+                            ?: weightInput.toDoubleOrNull()
+                            ?: 10.0
+                        dropStages = dropStages + DropStageDraft(
+                            weightText = formatWeightTrimmed(suggestDropWeight(prevW, selectedUnit)),
+                            repsText = "4",
+                        )
+                    },
+                )
+            }
+
+            // Progressive-disclosure Tag Drawer (Set Type, RPE, PR override) — hidden until tapped
+            if (showTagDrawer) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.elevatedSurface.copy(alpha = 0.7f))
+                        .padding(8.dp),
                 ) {
-                    if (isExternal) {
-                        val parsedLoad = weightInput.toDoubleOrNull() ?: 0.0
-                        val barMin = defaultBarWeightFor(selectedUnit)
-                        val plateText = remember(parsedLoad, selectedUnit) {
-                            if (parsedLoad >= barMin) {
-                                computePlatesPerSide(parsedLoad, selectedUnit, barMin).compactPerSideLabel(selectedUnit)
-                            } else {
-                                "PLATES"
+                    SetTypeSelectorRow(
+                        selected = selectedSetType,
+                        onSelect = { newType ->
+                            selectedSetType = newType
+                            if (newType == SetType.WARMUP) {
+                                markAsPr = false
                             }
-                        }
-                        Surface(
-                            color = colors.elevatedSurface.copy(alpha = 0.85f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colors.divider),
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .defaultMinSize(minHeight = 30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showPlateCalculator = true
-                                }
-                                .testTag("active_plate_calc_${exercise.id}"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.FitnessCenter,
-                                    contentDescription = "Open plate calculator",
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    text = plateText,
-                                    style = TrainingMonoStyles.microCaption,
-                                    color = colors.secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    val typeAccent = setTypeAccentColor(selectedSetType)
-                    Surface(
-                        color = if (selectedSetType != SetType.WORKING) typeAccent.copy(alpha = 0.16f) else colors.elevatedSurface.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (selectedSetType != SetType.WORKING) typeAccent else colors.divider),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showTagDrawer = !showTagDrawer
-                            }
-                            .testTag("active_set_type_toggle_${exercise.id}"),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = selectedSetType.label,
-                                style = TrainingMonoStyles.microCaption,
-                                color = if (selectedSetType != SetType.WORKING) typeAccent else colors.secondaryText,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color = if (selectedRpe != null) colors.accentSubtle else colors.elevatedSurface.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (selectedRpe != null) colors.accent else colors.divider),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showTagDrawer = !showTagDrawer
-                            }
-                            .testTag("active_rpe_toggle_${exercise.id}"),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = selectedRpe?.let { "RPE ${formatWeightTrimmed(it)}" } ?: "RPE",
-                                style = TrainingMonoStyles.microCaption,
-                                color = if (selectedRpe != null) colors.accent else colors.secondaryText,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    if (isExternal) {
-                        Surface(
-                            color = if (dropStages.isNotEmpty()) colors.warning.copy(alpha = 0.18f) else colors.elevatedSurface.copy(alpha = 0.85f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (dropStages.isNotEmpty()) colors.warning else colors.warning.copy(alpha = 0.45f),
-                            ),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val prevWeight = dropStages.lastOrNull()?.weightText?.toDoubleOrNull()
-                                        ?: weightInput.toDoubleOrNull()
-                                        ?: 12.0
-                                    val suggestedW = suggestDropWeight(prevWeight, selectedUnit)
-                                    val loggedSoFar = (repsInput.toIntOrNull() ?: 0) + dropStages.sumOf { it.repsText.toIntOrNull() ?: 0 }
-                                    val suggestedR = (exercise.targetReps - loggedSoFar).coerceAtLeast(4)
-                                    dropStages = dropStages + DropStageDraft(
-                                        weightText = formatWeightTrimmed(suggestedW),
-                                        repsText = suggestedR.toString(),
-                                    )
-                                }
-                                .testTag("active_add_drop_stage_$index"),
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = if (dropStages.isEmpty()) "+ DROP" else "+ DROP (${dropStages.size})",
-                                    style = TrainingMonoStyles.microCaption,
-                                    color = colors.warning,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (isExternal && dropStages.isNotEmpty()) {
-                    DropSetStagesEditor(
-                        exerciseIndex = index,
-                        mainWeightText = weightInput,
-                        mainRepsText = repsInput,
-                        unit = selectedUnit,
-                        stages = dropStages,
-                        onUpdateStage = { stageIdx, updated ->
-                            dropStages = dropStages.toMutableList().also { list ->
-                                if (stageIdx in list.indices) list[stageIdx] = updated
-                            }
-                        },
-                        onRemoveStage = { stageIdx ->
-                            dropStages = dropStages.toMutableList().also { list ->
-                                if (stageIdx in list.indices) list.removeAt(stageIdx)
-                            }
-                        },
-                        onAddAnotherDrop = {
-                            val prevW = dropStages.lastOrNull()?.weightText?.toDoubleOrNull()
-                                ?: weightInput.toDoubleOrNull()
-                                ?: 10.0
-                            dropStages = dropStages + DropStageDraft(
-                                weightText = formatWeightTrimmed(suggestDropWeight(prevW, selectedUnit)),
-                                repsText = "4",
-                            )
                         },
                     )
-                }
-
-                if (showTagDrawer) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(top = 2.dp),
+                    RpeQuickSelectorRow(
+                        selectedRpe = selectedRpe,
+                        onSelect = { selectedRpe = it },
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        SetTypeSelectorRow(
-                            selected = selectedSetType,
-                            onSelect = { newType ->
-                                selectedSetType = newType
-                                if (newType == SetType.WARMUP) {
-                                    markAsPr = false
-                                }
-                            },
+                        Text(
+                            text = if (autoDetectedPr) "AUTO PR DETECTED" else "MARK PERSONAL RECORD",
+                            style = TrainingMonoStyles.microCaption,
+                            color = if (markAsPr || autoDetectedPr) colors.accent else colors.secondaryText,
                         )
-                        RpeQuickSelectorRow(
-                            selectedRpe = selectedRpe,
-                            onSelect = { selectedRpe = it },
-                        )
+                        TextButton(onClick = { markAsPr = !markAsPr }) {
+                            Text(
+                                text = if (markAsPr || autoDetectedPr) "PR ON ✓" else "MARK PR",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.accent,
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(5.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            val prInteraction = remember { MutableInteractionSource() }
+            // Clean Single Action Row: [+ DROP] [TAG] [=== LOG SET ===]
             val logSetInteraction = remember { MutableInteractionSource() }
             var logSpinCount by remember(exercise.id) { mutableIntStateOf(0) }
-
-            val effectivePrArmed = markAsPr || autoDetectedPr
-            val prBgColor by animateColorAsState(
-                targetValue = if (effectivePrArmed) colors.accentSubtle else colors.elevatedSurface,
-                animationSpec = TrainingMotion.microTween(reducedMotion),
-                label = "pr_pill_bg",
-            )
-            val prBorderColor by animateColorAsState(
-                targetValue = if (effectivePrArmed) colors.accent else colors.divider,
-                animationSpec = TrainingMotion.microTween(reducedMotion),
-                label = "pr_pill_border",
-            )
-            val trophyScale by animateFloatAsState(
-                targetValue = if (effectivePrArmed && !reducedMotion) 1.24f else 1f,
-                animationSpec = TrainingMotion.popSpring(reducedMotion),
-                label = "pr_trophy_scale",
-            )
-            val trophyTilt by animateFloatAsState(
-                targetValue = if (effectivePrArmed && !reducedMotion) -10f else 0f,
-                animationSpec = TrainingMotion.popSpring(reducedMotion),
-                label = "pr_trophy_tilt",
-            )
             val logPlusRotation by animateFloatAsState(
                 targetValue = if (reducedMotion) 0f else (logSpinCount * 90f),
                 animationSpec = TrainingMotion.popSpring(reducedMotion),
                 label = "log_set_plus_spin",
             )
+            val hasCustomTag = selectedSetType != SetType.WORKING || selectedRpe != null || markAsPr || autoDetectedPr
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .pressableScale(prInteraction, pressedScale = 0.90f, pressDepthDp = 1.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(prBgColor)
-                        .border(
-                            width = 1.dp,
-                            color = prBorderColor,
-                            shape = RoundedCornerShape(50),
-                        )
-                        .clickable(
-                            interactionSource = prInteraction,
-                            indication = LocalIndication.current,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                markAsPr = !markAsPr
-                            },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.EmojiEvents,
-                        contentDescription = null,
-                        tint = if (effectivePrArmed) colors.accent else colors.mutedText,
+                if (isExternal) {
+                    Surface(
+                        color = if (dropStages.isNotEmpty()) colors.warning.copy(alpha = 0.18f) else colors.elevatedSurface,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (dropStages.isNotEmpty()) colors.warning else colors.divider,
+                        ),
                         modifier = Modifier
-                            .size(16.dp)
-                            .graphicsLayer {
-                                scaleX = trophyScale
-                                scaleY = trophyScale
-                                rotationZ = trophyTilt
-                            },
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = when {
-                            autoDetectedPr -> "AUTO PR"
-                            markAsPr -> "PR ARMED"
-                            else -> "PR AUTO"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (effectivePrArmed) colors.accent else colors.secondaryText,
-                    )
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val prevWeight = dropStages.lastOrNull()?.weightText?.toDoubleOrNull()
+                                    ?: weightInput.toDoubleOrNull()
+                                    ?: 12.0
+                                val suggestedW = suggestDropWeight(prevWeight, selectedUnit)
+                                val loggedSoFar = (repsInput.toIntOrNull() ?: 0) + dropStages.sumOf { it.repsText.toIntOrNull() ?: 0 }
+                                val suggestedR = (exercise.targetReps - loggedSoFar).coerceAtLeast(4)
+                                dropStages = dropStages + DropStageDraft(
+                                    weightText = formatWeightTrimmed(suggestedW),
+                                    repsText = suggestedR.toString(),
+                                )
+                            }
+                            .testTag("active_add_drop_stage_$index"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        ) {
+                            Text(
+                                text = if (dropStages.isEmpty()) "+ DROP" else "DROP (${dropStages.size})",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.warning,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = if (hasCustomTag || showTagDrawer) colors.accentSubtle else colors.elevatedSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasCustomTag || showTagDrawer) colors.accent else colors.divider,
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showTagDrawer = !showTagDrawer
+                        }
+                        .testTag("active_set_type_toggle_${exercise.id}"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = "Set type, RPE, and PR options",
+                            tint = if (hasCustomTag || showTagDrawer) colors.accent else colors.secondaryText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
 
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
-                        .pressableScale(logSetInteraction, pressedScale = 0.92f, pressDepthDp = 2.dp)
+                        .pressableScale(logSetInteraction, pressedScale = 0.94f, pressDepthDp = 2.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (isCurrent) colors.accent else colors.elevatedSurface)
-                        .border(
-                            width = 1.dp,
-                            color = if (isCurrent) colors.accent else colors.glassBorder,
-                            shape = RoundedCornerShape(12.dp),
-                        )
+                        .background(colors.accent)
                         .testTag("log_set_button_$index")
                         .clickable(
                             interactionSource = logSetInteraction,
@@ -2253,13 +2267,13 @@ private fun ActiveExerciseLadderRow(
                                 }
                             },
                         )
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Filled.Add,
+                            imageVector = Icons.Filled.Check,
                             contentDescription = null,
-                            tint = if (isCurrent) colors.onAccent else colors.primaryText,
+                            tint = colors.onAccent,
                             modifier = Modifier
                                 .size(18.dp)
                                 .graphicsLayer { rotationZ = logPlusRotation },
@@ -2272,83 +2286,23 @@ private fun ActiveExerciseLadderRow(
                                 stringResource(R.string.active_workout_log_set)
                             },
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (isCurrent) colors.onAccent else colors.primaryText,
+                            color = colors.onAccent,
                         )
                     }
                 }
             }
 
-            // One-tap Repeat Last Set action when at least one set has been logged
-            val lastLoggedSet = exercise.completedSets.lastOrNull { it.setType != SetType.DROP_SET }
-                ?: exercise.completedSets.lastOrNull()
-            if (lastLoggedSet != null) {
+            // Show Next Exercise shortcut once at least one set is logged so it stays out of the way upfront
+            if (exercise.completedSets.isNotEmpty() && hasNextExercise) {
                 Spacer(modifier = Modifier.height(8.dp))
-                val repeatInteraction = remember { MutableInteractionSource() }
-                val repeatSummary = if (lastLoggedSet.loadType == ExerciseLoadType.EXTERNAL_WEIGHT && lastLoggedSet.weight != null) {
-                    "${formatWeightTrimmed(lastLoggedSet.weight)} ${lastLoggedSet.weightUnit.label} × ${lastLoggedSet.reps}"
-                } else {
-                    "${lastLoggedSet.reps} REPS"
-                }
-                Surface(
-                    color = colors.elevatedSurface.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, colors.divider),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 42.dp)
-                        .pressableScale(repeatInteraction, pressedScale = 0.96f, pressDepthDp = 1.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(
-                            interactionSource = repeatInteraction,
-                            indication = LocalIndication.current,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onLogSetInstant(
-                                    lastLoggedSet.reps,
-                                    lastLoggedSet.weight,
-                                    lastLoggedSet.weightUnit,
-                                    false,
-                                    lastLoggedSet.setType,
-                                    lastLoggedSet.rpe,
-                                    emptyList(),
-                                )
-                            },
-                        )
-                        .testTag("active_repeat_last_set_${exercise.id}"),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Replay,
-                            contentDescription = "Repeat last set",
-                            tint = colors.accent,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "REPEAT LAST  ·  $repeatSummary",
-                            style = TrainingMonoStyles.microCaption,
-                            color = colors.primaryText,
-                        )
-                    }
-                }
-            }
-
-            if (isCurrent && hasNextExercise) {
-                Spacer(modifier = Modifier.height(10.dp))
                 val nextInteraction = remember { MutableInteractionSource() }
                 Surface(
                     color = colors.elevatedSurface,
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
+                        .defaultMinSize(minHeight = 46.dp)
                         .pressableScale(nextInteraction, pressedScale = 0.96f, pressDepthDp = 1.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(
@@ -2364,7 +2318,7 @@ private fun ActiveExerciseLadderRow(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -2382,6 +2336,237 @@ private fun ActiveExerciseLadderRow(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Compact side-by-side stepper card (Load KG or Reps) optimized for one-handed gym logging.
+ */
+@Composable
+private fun CompactGymStepperCard(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+    keyboardType: KeyboardType,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TrainingTheme.colors
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        color = colors.elevatedSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.5.dp, colors.divider),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = label,
+                style = TrainingMonoStyles.microCaption,
+                color = colors.accent,
+                maxLines = 1,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(colors.secondarySurface)
+                        .border(1.5.dp, colors.divider, CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDecrement()
+                        },
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Remove,
+                        contentDescription = "Decrease $label",
+                        tint = colors.primaryText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp),
+                ) {
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        singleLine = true,
+                        textStyle = TrainingMonoStyles.telemetryLarge.copy(
+                            color = colors.primaryText,
+                            textAlign = TextAlign.Center,
+                        ),
+                        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                        cursorBrush = SolidColor(colors.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(colors.accentSubtle)
+                        .border(1.5.dp, colors.accent.copy(alpha = 0.7f), CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onIncrement()
+                        },
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "Increase $label",
+                        tint = colors.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen Form Guide modal giving generous screen space to the animated stickman figure and cues.
+ */
+@Composable
+internal fun FullScreenExerciseFormDialog(
+    exerciseName: String,
+    muscleGroup: String,
+    pose: com.example.domain.model.ExerciseAnimationPose,
+    cues: List<String>,
+    breathing: String,
+    onDismiss: () -> Unit,
+) {
+    val colors = TrainingTheme.colors
+    var isPlaying by remember { mutableStateOf(true) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = colors.background,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .testTag("full_screen_form_dialog"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = muscleGroup.uppercase(),
+                            style = TrainingMonoStyles.microCaption,
+                            color = colors.accent,
+                        )
+                        Text(
+                            text = exerciseName.uppercase(),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = colors.primaryText,
+                            maxLines = 2,
+                        )
+                    }
+                    TrainingTactileIconButton(
+                        icon = Icons.Filled.Close,
+                        contentDescription = "Close form guide",
+                        onClick = onDismiss,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(1.dp, colors.divider, RoundedCornerShape(18.dp))
+                        .clickable { isPlaying = !isPlaying },
+                ) {
+                    AnatomicalExerciseAnimationCanvas(
+                        pose = pose,
+                        exerciseName = exerciseName,
+                        isPlaying = isPlaying,
+                        showPhaseLabel = true,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Surface(
+                        color = colors.background.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, colors.divider),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (isPlaying) "PAUSE" else "PLAY",
+                                style = TrainingMonoStyles.microCaption,
+                                color = colors.primaryText,
+                            )
+                        }
+                    }
+                }
+
+                if (cues.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("KEY FORM CUES", style = TrainingMonoStyles.microCaption, color = colors.accent)
+                        cues.take(4).forEachIndexed { i, cue ->
+                            Text(
+                                text = "${i + 1}. $cue",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.primaryText,
+                            )
+                        }
+                    }
+                }
+                if (breathing.isNotBlank()) {
+                    Text(
+                        text = "Breathing: $breathing",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText,
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+                TrainingPrimaryButton(
+                    text = "BACK TO LOGGING",
+                    trailingIcon = Icons.Filled.Check,
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

@@ -412,15 +412,16 @@ internal fun MidWorkoutExercisePickerDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                // Stickman anatomical preview
+                                // Proportional landscape stickman preview
                                 Box(
                                     modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .width(88.dp)
+                                        .height(56.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .border(
-                                            1.dp,
-                                            if (isChecked) colors.accent else colors.divider,
-                                            RoundedCornerShape(10.dp),
+                                            width = if (isChecked) 1.5.dp else 1.dp,
+                                            color = if (isChecked) colors.accent else colors.divider,
+                                            shape = RoundedCornerShape(12.dp),
                                         )
                                         .testTag("mid_workout_stickman_${ex.id}"),
                                 ) {

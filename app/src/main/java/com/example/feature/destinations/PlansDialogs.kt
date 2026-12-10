@@ -594,9 +594,14 @@ internal fun AddExerciseDialog(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(56.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .border(1.dp, colors.divider, RoundedCornerShape(10.dp)),
+                                                .width(88.dp)
+                                                .height(56.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .border(
+                                                    width = if (isChecked) 1.5.dp else 1.dp,
+                                                    color = if (isChecked) colors.accent else colors.divider,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                ),
                                         ) {
                                             AnatomicalExerciseAnimationCanvas(
                                                 pose = ex.animationPose,

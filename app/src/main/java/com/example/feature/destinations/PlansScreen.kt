@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -158,6 +160,7 @@ fun PlansDestinationScreen(
     var createButtonState by remember { mutableStateOf(ActionButtonState.IDLE) }
 
     var expandedDayDow by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showWeekOptions by rememberSaveable { mutableStateOf(false) }
     var editingDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
     var addingExerciseToDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
     var duplicatingDay by remember { mutableStateOf<WorkoutDayPlan?>(null) }
@@ -525,31 +528,60 @@ fun PlansDestinationScreen(
             ) {
                 item(key = "plans_header") {
                     Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                        EditorialScreenHeroBanner(
-                            imageRes = R.drawable.img_quote_gym_backdrop_1796199311622,
-                            eyebrow = "WORKOUT PLANNER",
-                            title = activePlan?.name ?: "CREATE TRAINING BLOCK",
-                            subtitle = activePlan?.description
-                                ?: "Choose a recommended anatomical template or build your 7-day plan completely from scratch.",
-                            titleTestTag = "plans_screen_title",
-                            minHeight = 132.dp,
-                            trailingActions = {
+                        val trainCount = displayedDays.count { !it.isRestDay }
+                        val restCount = displayedDays.count { it.isRestDay }
+                        val isCustomScopeActive = scheduleScope == PlanScheduleScope.TEMPLATE || selectedWeekStart != currentWeekStart
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                            ) {
+                                Text(
+                                    text = if (activePlan != null) {
+                                        buildString {
+                                            append("$trainCount TRAIN · $restCount REST")
+                                            if (scheduleScope == PlanScheduleScope.TEMPLATE) {
+                                                append(" · TEMPLATE")
+                                            } else if (selectedWeekStart != currentWeekStart) {
+                                                append(" · ${selectedWeekStart.weekRangeLabel()}")
+                                            }
+                                        }
+                                    } else {
+                                        "WORKOUT PLANNER"
+                                    },
+                                    style = TrainingMonoStyles.microCaption,
+                                    color = colors.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = activePlan?.name ?: "CREATE PLAN",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = colors.primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("plans_screen_title"),
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 if (activePlan != null) {
                                     val newPlanInteraction = remember { MutableInteractionSource() }
-                                    val isNewPlanPressed by newPlanInteraction.collectIsPressedAsState()
-                                    val newPlanBorder by animateColorAsState(
-                                        targetValue = if (isNewPlanPressed) colors.accent else colors.accent.copy(alpha = 0.55f),
-                                        animationSpec = TrainingMotion.microTween(reducedMotion),
-                                        label = "new_plan_border",
-                                    )
                                     Surface(
                                         color = colors.accentSubtle,
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.dp, newPlanBorder),
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.5.dp, colors.accent),
                                         modifier = Modifier
-                                            .defaultMinSize(minHeight = 48.dp)
+                                            .defaultMinSize(minHeight = 40.dp)
                                             .pressableScale(newPlanInteraction, pressedScale = 0.92f)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(50))
                                             .clickable(
                                                 interactionSource = newPlanInteraction,
                                                 indication = LocalIndication.current,
@@ -562,20 +594,82 @@ fun PlansDestinationScreen(
                                             .testTag("plans_new_plan_button"),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.Add,
                                                 contentDescription = "Create new workout plan",
                                                 tint = colors.accent,
-                                                modifier = Modifier.size(16.dp),
+                                                modifier = Modifier.size(15.dp),
                                             )
                                             Text(
-                                                text = "NEW PLAN",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                text = "NEW",
+                                                style = TrainingMonoStyles.microCaption,
                                                 color = colors.accent,
+                                            )
+                                        }
+                                    }
+
+                                    val optionsInteraction = remember { MutableInteractionSource() }
+                                    val optionsBg by animateColorAsState(
+                                        targetValue = when {
+                                            showWeekOptions -> colors.accent
+                                            isCustomScopeActive -> colors.accentSubtle
+                                            else -> colors.secondarySurface
+                                        },
+                                        animationSpec = TrainingMotion.microTween(reducedMotion),
+                                        label = "plans_options_bg",
+                                    )
+                                    val optionsBorder by animateColorAsState(
+                                        targetValue = if (showWeekOptions || isCustomScopeActive) colors.accent else colors.divider,
+                                        animationSpec = TrainingMotion.microTween(reducedMotion),
+                                        label = "plans_options_border",
+                                    )
+                                    val optionsContent by animateColorAsState(
+                                        targetValue = when {
+                                            showWeekOptions -> colors.onAccent
+                                            isCustomScopeActive -> colors.accent
+                                            else -> colors.primaryText
+                                        },
+                                        animationSpec = TrainingMotion.microTween(reducedMotion),
+                                        label = "plans_options_content",
+                                    )
+                                    Surface(
+                                        color = optionsBg,
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.5.dp, optionsBorder),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 40.dp)
+                                            .pressableScale(optionsInteraction, pressedScale = 0.92f)
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable(
+                                                interactionSource = optionsInteraction,
+                                                indication = LocalIndication.current,
+                                                role = Role.Button,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    showWeekOptions = !showWeekOptions
+                                                },
+                                            )
+                                            .testTag("plans_week_options_toggle"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Tune,
+                                                contentDescription = "Week and plan options",
+                                                tint = optionsContent,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Text(
+                                                text = "WEEK",
+                                                style = TrainingMonoStyles.microCaption,
+                                                color = optionsContent,
                                             )
                                         }
                                     }
@@ -586,71 +680,12 @@ fun PlansDestinationScreen(
                                     onClick = onOpenProfile,
                                     modifier = Modifier.testTag("plans_profile_button"),
                                 )
-                            },
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            color = colors.elevatedSurface.copy(alpha = 0.78f),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.7f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("plans_quick_guide"),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = if (activePlan == null) "STEP 1 · PICK YOUR SPLIT" else "HOW PLANS WORK",
-                                        style = TrainingMonoStyles.microCaption,
-                                        color = colors.accent,
-                                    )
-                                    Text(
-                                        text = if (activePlan == null) {
-                                            "Pick a starter split below — your weekly workouts will fill in automatically."
-                                        } else {
-                                            "Tap any day below to edit muscles or add exercises. Ready to lift? Jump straight to Log."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.secondaryText,
-                                    )
-                                }
-                                if (activePlan != null) {
-                                    Surface(
-                                        color = colors.accentSubtle,
-                                        shape = RoundedCornerShape(50),
-                                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onGoToWorkoutLog()
-                                            }
-                                            .testTag("plans_guide_start_workout_button"),
-                                    ) {
-                                        Text(
-                                            text = "TRAIN →",
-                                            style = TrainingMonoStyles.microCaption,
-                                            color = colors.accent,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        )
-                                    }
-                                }
                             }
                         }
 
                         // Multi-plan switcher strip + Archived toggle
                         if (allPlans.size > 1 || archivedCount > 0) {
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -677,12 +712,12 @@ fun PlansDestinationScreen(
                                     )
                                     Surface(
                                         color = chipBg,
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.dp, chipBorder),
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.5.dp, chipBorder),
                                         modifier = Modifier
-                                            .defaultMinSize(minHeight = 48.dp)
+                                            .defaultMinSize(minHeight = 40.dp)
                                             .pressableScale(switchInteraction, pressedScale = 0.92f)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(50))
                                             .clickable(
                                                 interactionSource = switchInteraction,
                                                 indication = LocalIndication.current,
@@ -698,7 +733,7 @@ fun PlansDestinationScreen(
                                     ) {
                                         Box(
                                             contentAlignment = Alignment.Center,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                         ) {
                                             Text(
                                                 text = if (plan.isArchived) "${plan.name} (ARCHIVED)" else plan.name,
@@ -724,53 +759,22 @@ fun PlansDestinationScreen(
                         }
 
                         if (activePlan != null) {
-                            val trainCount = displayedDays.count { !it.isRestDay }
-                            val restCount = displayedDays.count { it.isRestDay }
                             val incompleteCount = displayedDays.count { it.isIncompleteTrainingDay }
-                            val customizedDaysCount = displayedDays.count { it.isWeekCustomized }
 
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                EditorialStatusTag(
-                                    label = "ACTIVE",
-                                    containerColor = colors.accent,
-                                    contentColor = colors.onAccent,
-                                )
-                                EditorialStatusTag(
-                                    label = "$trainCount TRAINING DAYS",
-                                    containerColor = colors.accentSubtle,
-                                    contentColor = colors.accent,
-                                    leadingDotColor = colors.accent,
-                                )
-                                EditorialStatusTag(
-                                    label = "$restCount REST DAYS",
-                                    containerColor = colors.elevatedSurface,
-                                    contentColor = colors.secondaryText,
-                                )
-                                if (scheduleScope == PlanScheduleScope.SPECIFIC_WEEK && customizedDaysCount > 0) {
-                                    EditorialStatusTag(
-                                        label = "$customizedDaysCount WEEK CUSTOM",
-                                        containerColor = colors.accentSubtle,
-                                        contentColor = colors.accent,
-                                    )
-                                }
-                            }
-
-                            // TRAINING 2.1 Week-Specific vs Reusable Template Scope Bar
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Surface(
-                                color = colors.secondarySurface.copy(alpha = 0.80f),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, colors.glassBorder.copy(alpha = 0.65f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
+                            // Advanced Week Scope, Copy/Reset, and Plan Management — hidden by default to keep Plans dead simple
+                            AnimatedVisibility(visible = showWeekOptions) {
+                                Column {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Surface(
+                                        color = colors.secondarySurface.copy(alpha = 0.88f),
+                                        shape = RoundedCornerShape(18.dp),
+                                        border = BorderStroke(1.5.dp, colors.accent.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
                                     KineticSlidingSegmentedBar(
                                         options = listOf(
                                             PlanScheduleScope.SPECIFIC_WEEK,
@@ -1064,22 +1068,73 @@ fun PlansDestinationScreen(
                                             color = colors.secondaryText,
                                         )
                                     }
+                                        }
+                                    }
+
+                                    // Saved Plan Management Bar: Review, Duplicate, Archive, Delete
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        DayUtilityChip(
+                                            label = "REVIEW",
+                                            icon = Icons.Filled.Checklist,
+                                            enabled = true,
+                                            onClick = { showPlanReviewDialog = true },
+                                            testTag = "plan_review_button",
+                                        )
+                                        DayUtilityChip(
+                                            label = "DUPLICATE PLAN",
+                                            icon = Icons.Filled.ContentCopy,
+                                            enabled = true,
+                                            onClick = {
+                                                scope.launch {
+                                                    repository.duplicatePlan(activePlan.id)
+                                                    snackbarHostState.showSnackbar("Duplicated ${activePlan.name}")
+                                                }
+                                            },
+                                            testTag = "plan_duplicate_button",
+                                        )
+                                        DayUtilityChip(
+                                            label = if (activePlan.isArchived) "UNARCHIVE" else "ARCHIVE",
+                                            icon = if (activePlan.isArchived) Icons.Filled.Unarchive else Icons.Filled.Archive,
+                                            enabled = true,
+                                            onClick = {
+                                                scope.launch {
+                                                    repository.setPlanArchived(activePlan.id, !activePlan.isArchived)
+                                                    snackbarHostState.showSnackbar(
+                                                        if (activePlan.isArchived) "Restored ${activePlan.name}" else "Archived ${activePlan.name}",
+                                                    )
+                                                }
+                                            },
+                                            testTag = "plan_archive_button",
+                                        )
+                                        DayUtilityChip(
+                                            label = "DELETE",
+                                            icon = Icons.Filled.DeleteOutline,
+                                            enabled = true,
+                                            onClick = { showDeletePlanConfirm = true },
+                                            testTag = "plan_delete_button",
+                                        )
+                                    }
                                 }
                             }
 
-                            // Muscle-first informational banner (no harsh warning blocking creation)
                             if (incompleteCount > 0) {
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
                                 Surface(
-                                    color = colors.secondarySurface.copy(alpha = 0.82f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
+                                    color = colors.secondarySurface.copy(alpha = 0.85f),
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("plans_incomplete_warning_banner"),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
@@ -1087,69 +1142,20 @@ fun PlansDestinationScreen(
                                             imageVector = Icons.Filled.WarningAmber,
                                             contentDescription = null,
                                             tint = colors.accent,
-                                            modifier = Modifier.size(18.dp),
+                                            modifier = Modifier.size(16.dp),
                                         )
                                         Text(
-                                            text = "$incompleteCount day(s) have muscles assigned without exercises yet. Expand any day to pick exercises now or directly on the Log page.",
+                                            text = "$incompleteCount day(s) need exercises — tap a day to pick or auto-fill.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.secondaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
                             }
-
-                            // Saved Plan Management Bar: Review, Duplicate, Archive, Delete
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                DayUtilityChip(
-                                    label = "REVIEW",
-                                    icon = Icons.Filled.Checklist,
-                                    enabled = true,
-                                    onClick = { showPlanReviewDialog = true },
-                                    testTag = "plan_review_button",
-                                )
-                                DayUtilityChip(
-                                    label = "DUPLICATE PLAN",
-                                    icon = Icons.Filled.ContentCopy,
-                                    enabled = true,
-                                    onClick = {
-                                        scope.launch {
-                                            repository.duplicatePlan(activePlan.id)
-                                            snackbarHostState.showSnackbar("Duplicated ${activePlan.name}")
-                                        }
-                                    },
-                                    testTag = "plan_duplicate_button",
-                                )
-                                DayUtilityChip(
-                                    label = if (activePlan.isArchived) "UNARCHIVE" else "ARCHIVE",
-                                    icon = if (activePlan.isArchived) Icons.Filled.Unarchive else Icons.Filled.Archive,
-                                    enabled = true,
-                                    onClick = {
-                                        scope.launch {
-                                            repository.setPlanArchived(activePlan.id, !activePlan.isArchived)
-                                            snackbarHostState.showSnackbar(
-                                                if (activePlan.isArchived) "Restored ${activePlan.name}" else "Archived ${activePlan.name}",
-                                            )
-                                        }
-                                    },
-                                    testTag = "plan_archive_button",
-                                )
-                                DayUtilityChip(
-                                    label = "DELETE",
-                                    icon = Icons.Filled.DeleteOutline,
-                                    enabled = true,
-                                    onClick = { showDeletePlanConfirm = true },
-                                    testTag = "plan_delete_button",
-                                )
-                            }
                         }
-                        Spacer(modifier = Modifier.height(18.dp))
-                        EditorialDivider()
+                        Spacer(modifier = Modifier.height(10.dp))
                     }
                 }
 
@@ -1398,113 +1404,195 @@ fun PlansDestinationScreen(
                             label = "day_chevron_tint_${day.dayOfWeek}",
                         )
 
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .pressableScale(interactionSource, pressedScale = 0.985f, pressDepthDp = 1.dp)
-                                    .clickable(
-                                        interactionSource = interactionSource,
-                                        indication = LocalIndication.current,
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            expandedDayDow = if (isExpanded) null else day.dayOfWeek
-                                        },
-                                    )
-                                    .padding(horizontal = 20.dp, vertical = 16.dp)
-                                    .testTag("plan_day_row_${day.dayOfWeek}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
+                        val isTodayDay = day.dayOfWeek == today.dayOfWeek() && selectedWeekStart == currentWeekStart
+                        val dayCardBorder by animateColorAsState(
+                            targetValue = when {
+                                isExpanded -> colors.accent
+                                isTodayDay && !day.isRestDay -> colors.accent.copy(alpha = 0.65f)
+                                !day.isRestDay -> colors.divider
+                                else -> colors.divider.copy(alpha = 0.5f)
+                            },
+                            animationSpec = TrainingMotion.microTween(reducedMotion),
+                            label = "day_card_border_${day.dayOfWeek}",
+                        )
+                        val dayCardBg by animateColorAsState(
+                            targetValue = when {
+                                isExpanded -> colors.secondarySurface
+                                !day.isRestDay -> colors.secondarySurface.copy(alpha = 0.55f)
+                                else -> colors.background
+                            },
+                            animationSpec = TrainingMotion.microTween(reducedMotion),
+                            label = "day_card_bg_${day.dayOfWeek}",
+                        )
+
+                        Surface(
+                            color = dayCardBg,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(if (isExpanded || (isTodayDay && !day.isRestDay)) 1.5.dp else 1.dp, dayCardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 5.dp),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pressableScale(interactionSource, pressedScale = 0.985f, pressDepthDp = 1.dp)
+                                        .clickable(
+                                            interactionSource = interactionSource,
+                                            indication = LocalIndication.current,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                expandedDayDow = if (isExpanded) null else day.dayOfWeek
+                                            },
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                        .testTag("plan_day_row_${day.dayOfWeek}"),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text(
-                                        text = dowLabel,
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        color = if (day.isRestDay) colors.mutedText else colors.accent,
-                                        modifier = Modifier.width(50.dp),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        day.isRestDay -> colors.background
+                                                        isExpanded || isTodayDay -> colors.accent
+                                                        else -> colors.accentSubtle
+                                                    },
+                                                )
+                                                .border(
+                                                    width = 1.5.dp,
+                                                    color = if (day.isRestDay) colors.divider else colors.accent,
+                                                    shape = CircleShape,
+                                                ),
                                         ) {
                                             Text(
-                                                text = day.title.uppercase(),
-                                                style = MaterialTheme.typography.titleLarge,
-                                                color = colors.primaryText,
+                                                text = dowLabel,
+                                                style = TrainingMonoStyles.microCaption,
+                                                color = when {
+                                                    day.isRestDay -> colors.mutedText
+                                                    isExpanded || isTodayDay -> colors.onAccent
+                                                    else -> colors.accent
+                                                },
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = day.title.uppercase(),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = if (day.isRestDay) colors.secondaryText else colors.primaryText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (isTodayDay) {
+                                                    Surface(
+                                                        color = colors.accentSubtle,
+                                                        shape = RoundedCornerShape(50),
+                                                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.65f)),
+                                                    ) {
+                                                        Text(
+                                                            text = "TODAY",
+                                                            style = TrainingMonoStyles.microCaption,
+                                                            color = colors.accent,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                                if (showWeekOptions && day.isWeekCustomized && scheduleScope == PlanScheduleScope.SPECIFIC_WEEK) {
+                                                    EditorialStatusTag(
+                                                        label = "CUSTOM",
+                                                        containerColor = colors.accentSubtle,
+                                                        contentColor = colors.accent,
+                                                        modifier = Modifier.testTag("week_override_badge_${day.dayOfWeek}"),
+                                                    )
+                                                }
+                                                if (day.isIncompleteTrainingDay) {
+                                                    EditorialStatusTag(
+                                                        label = "0 EX",
+                                                        containerColor = colors.warningSubtle,
+                                                        contentColor = colors.warning,
+                                                        modifier = Modifier.testTag("incomplete_day_badge_${day.dayOfWeek}"),
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = when {
+                                                    day.isRestDay -> "REST & RECOVERY"
+                                                    day.isIncompleteTrainingDay && day.muscleGroups.isNotEmpty() ->
+                                                        "${day.muscleGroups.joinToString(" + ")} · TAP TO ADD EXERCISES"
+                                                    day.isIncompleteTrainingDay -> "TAP EDIT TO ASSIGN MUSCLES"
+                                                    day.muscleGroups.isEmpty() -> "${day.exercises.size} EXERCISES"
+                                                    else -> "${day.muscleGroups.joinToString(" + ")} · ${day.exercises.size} EX"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (day.isIncompleteTrainingDay) colors.accent else colors.secondaryText,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
                                             )
-                                            if (day.isWeekCustomized && scheduleScope == PlanScheduleScope.SPECIFIC_WEEK) {
-                                                EditorialStatusTag(
-                                                    label = "CUSTOM WEEK",
-                                                    containerColor = colors.accentSubtle,
-                                                    contentColor = colors.accent,
-                                                    modifier = Modifier.testTag("week_override_badge_${day.dayOfWeek}"),
-                                                )
-                                            }
-                                            if (day.isIncompleteTrainingDay) {
-                                                EditorialStatusTag(
-                                                    label = "0 EX",
-                                                    containerColor = colors.warningSubtle,
-                                                    contentColor = colors.warning,
-                                                    modifier = Modifier.testTag("incomplete_day_badge_${day.dayOfWeek}"),
-                                                )
-                                            }
                                         }
-                                        Text(
-                                            text = when {
-                                                day.isRestDay -> "REST & RECOVERY DAY"
-                                                day.isIncompleteTrainingDay && day.muscleGroups.isNotEmpty() ->
-                                                    "${day.muscleGroups.joinToString(" + ")}  ·  TAP TO PICK EXERCISES"
-                                                day.isIncompleteTrainingDay -> "TAP EDIT TO ASSIGN MUSCLES"
-                                                day.muscleGroups.isEmpty() -> "${day.exercises.size} EXERCISES  ·  ASSIGN MUSCLES"
-                                                else -> "${day.muscleGroups.joinToString(" + ")}  ·  ${day.exercises.size} EX"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (day.isIncompleteTrainingDay) colors.accent else colors.secondaryText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        TrainingTactileIconButton(
+                                            icon = Icons.Filled.Edit,
+                                            contentDescription = "Edit $dowLabel muscles and title",
+                                            containerColor = colors.elevatedSurface,
+                                            iconTint = colors.secondaryText,
+                                            pressedTint = colors.accent,
+                                            buttonSize = 34.dp,
+                                            iconSize = 16.dp,
+                                            showBorder = true,
+                                            onClick = { editingDay = day },
+                                            modifier = Modifier.testTag("edit_day_button_${day.dayOfWeek}"),
                                         )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isExpanded) colors.accentSubtle else Color.Transparent)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (isExpanded) colors.accent else colors.divider,
+                                                    shape = CircleShape,
+                                                ),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ExpandMore,
+                                                contentDescription = if (isExpanded) "Collapse $dowLabel" else "Expand $dowLabel",
+                                                tint = chevronTint,
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .graphicsLayer { rotationZ = chevronRotation },
+                                            )
+                                        }
                                     }
                                 }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TrainingTactileIconButton(
-                                        icon = Icons.Filled.Edit,
-                                        contentDescription = "Edit $dowLabel muscles and title",
-                                        containerColor = colors.secondarySurface.copy(alpha = 0.65f),
-                                        iconTint = colors.secondaryText,
-                                        pressedTint = colors.accent,
-                                        buttonSize = 36.dp,
-                                        iconSize = 18.dp,
-                                        showBorder = false,
-                                        onClick = { editingDay = day },
-                                        modifier = Modifier.testTag("edit_day_button_${day.dayOfWeek}"),
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Filled.ExpandMore,
-                                        contentDescription = if (isExpanded) "Collapse $dowLabel" else "Expand $dowLabel",
-                                        tint = chevronTint,
+                                AnimatedVisibility(visible = isExpanded) {
+                                    Column(
                                         modifier = Modifier
-                                            .size(22.dp)
-                                            .graphicsLayer { rotationZ = chevronRotation },
-                                    )
-                                }
-                            }
-
-                            AnimatedVisibility(visible = isExpanded) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(colors.secondarySurface)
-                                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
+                                            .fillMaxWidth()
+                                            .background(colors.background.copy(alpha = 0.45f))
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
                                     // Day utility toolbar
                                     Row(
                                         modifier = Modifier
@@ -1812,8 +1900,7 @@ fun PlansDestinationScreen(
                                     }
                                 }
                             }
-
-                            EditorialDivider(modifier = Modifier.padding(horizontal = 20.dp))
+                        }
                         }
                     }
                 }
@@ -1852,12 +1939,12 @@ private fun DayUtilityChip(
 
     Surface(
         color = colors.elevatedSurface,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(if (isPressed && enabled) 1.5.dp else 1.dp, borderColor),
         modifier = Modifier
-            .defaultMinSize(minHeight = 44.dp)
+            .defaultMinSize(minHeight = 40.dp)
             .pressableScale(interactionSource, pressedScale = if (enabled) 0.92f else 1f)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(50))
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,

@@ -574,9 +574,11 @@ class Training21MigrationAndAcceptanceTest {
             composeRule.onNodeWithTag("chart_metric_logged").performScrollTo().performClick()
             composeRule.waitForIdle()
 
-            // 4. Navigate to Plans screen -> verify SPECIFIC WEEK vs DEFAULT TEMPLATE switcher
+            // 4. Navigate to Plans screen -> expand WEEK options drawer to verify SPECIFIC WEEK vs DEFAULT TEMPLATE switcher
             composeRule.onNodeWithTag("nav_tab_plans").performClick()
             waitForTag("plans_destination_screen")
+            composeRule.onNodeWithTag("plans_week_options_toggle").performClick()
+            composeRule.waitForIdle()
             composeRule.onNodeWithTag("plans_mode_week").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("plans_mode_template").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("plans_next_week_button").performScrollTo().performClick()

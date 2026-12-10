@@ -190,7 +190,13 @@ fun AnatomicalExerciseAnimationCanvas(
 // --- Shared Anatomical Figure Drawing Primitives ---
 
 private fun DrawScope.limb(a: Offset, b: Offset, width: Float, color: Color) {
-    drawLine(color = color, start = a, end = b, strokeWidth = width, cap = StrokeCap.Round)
+    drawLine(
+        color = color,
+        start = a,
+        end = b,
+        strokeWidth = width.coerceAtLeast(3.0f),
+        cap = StrokeCap.Round,
+    )
 }
 
 private fun DrawScope.muscleGlow(center: Offset, radius: Float, accent: Color) {
@@ -206,7 +212,7 @@ private fun DrawScope.muscleGlow(center: Offset, radius: Float, accent: Color) {
 }
 
 private fun DrawScope.headNode(center: Offset, r: Float, color: Color) {
-    drawCircle(color = color, radius = r, center = center)
+    drawCircle(color = color, radius = r.coerceAtLeast(4.2f), center = center)
 }
 
 private fun DrawScope.barbellSide(center: Offset, radius: Float, equipColor: Color, accent: Color) {

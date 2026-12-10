@@ -671,9 +671,11 @@ class Training30AcceptanceTest {
             composeRule.onNodeWithTag("session_detail_back_button").performClick()
             waitForTag("progress_destination_screen")
 
-            // 2. Navigate to Plans screen -> verify Reset Template & Blank Week utilities are available
+            // 2. Navigate to Plans screen -> expand WEEK options drawer to verify Reset Template & Blank Week utilities
             composeRule.onNodeWithTag("nav_tab_plans").performClick()
             waitForTag("plans_destination_screen")
+            composeRule.onNodeWithTag("plans_week_options_toggle").performClick()
+            composeRule.waitForIdle()
             composeRule.onNodeWithTag("plans_reset_week_template_button").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("plans_blank_week_button").performScrollTo().assertIsDisplayed()
 
@@ -1433,6 +1435,73 @@ class Training30AcceptanceTest {
             }
             waitForTag("active_exercise_demo_1")
         } finally {
+            mountUi = false
+            composeRule.waitForIdle()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `UX Simplicity - Plans hides week clutter by default, Active Workout asks timer preference, and FORM opens full screen`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.core.prefs.LoggingPreferences.resetForTest(context)
+        val db = Room.inMemoryDatabaseBuilder(context, TrainingDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val monday = TrainingDate(2026, 12, 7)
+        val clock = MutableClock(currentDate = monday)
+        val repo = TrainingRepository(dao = db.trainingDao(), clock = clock)
+
+        var mountUi by mutableStateOf(true)
+        try {
+            runBlocking {
+                repo.resetSampleData()
+            }
+
+            composeRule.setContent {
+                TrainingAppTheme(forceReducedMotion = true) {
+                    if (mountUi) {
+                        TrainingApp(repository = repo, clock = clock)
+                    }
+                }
+            }
+
+            // 1. Plans screen hides advanced week/template controls by default and reveals them on tapping WEEK pill
+            waitForTag("nav_tab_plans")
+            composeRule.onNodeWithTag("nav_tab_plans").performClick()
+            waitForTag("plans_destination_screen")
+            assertEquals(0, composeRule.onAllNodesWithTag("plans_mode_week").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithTag("plans_blank_week_button").fetchSemanticsNodes().size)
+            composeRule.onNodeWithTag("plans_week_options_toggle").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("plans_mode_week").performScrollTo().assertIsDisplayed()
+
+            // 2. Log Hub -> Start workout -> verify timer preference prompt, choose NO, verify clock & auto-rest stay hidden
+            composeRule.onNodeWithTag("nav_tab_log").performClick()
+            waitForTag("workout_log_hub_screen")
+            composeRule.onNodeWithTag("workout_log_hub_list")
+                .performScrollToNode(hasTestTag("log_hub_start_workout_button"))
+            composeRule.onNodeWithTag("log_hub_start_workout_button").performClick()
+            waitForTag("active_workout_screen")
+            waitForTag("logging_timer_pref_prompt")
+            composeRule.onNodeWithTag("logging_timer_pref_no").performClick()
+            composeRule.waitForIdle()
+
+            // Prompt disappears & elapsed clock is hidden when timers are disabled
+            assertEquals(0, composeRule.onAllNodesWithTag("logging_timer_pref_prompt").fetchSemanticsNodes().size)
+            assertEquals(0, composeRule.onAllNodesWithTag("active_workout_elapsed_clock").fetchSemanticsNodes().size)
+
+            // Logging a set with timers OFF must NOT auto-start the rest countdown popup
+            composeRule.onNodeWithTag("log_set_button_0").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertEquals(0, composeRule.onAllNodesWithTag("rest_timer_pause_resume").fetchSemanticsNodes().size)
+
+            // Tapping the circular FORM pill opens the full-screen stickman Form Guide dialog
+            composeRule.onNodeWithTag("active_exercise_demo_0").performScrollTo().performClick()
+            waitForTag("full_screen_form_dialog")
+            composeRule.onNodeWithTag("full_screen_form_dialog").assertIsDisplayed()
+        } finally {
+            com.example.core.prefs.LoggingPreferences.resetForTest(context)
             mountUi = false
             composeRule.waitForIdle()
             db.close()
